@@ -1,0 +1,22 @@
+# macOS & Finder
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Build & packaging outputs
+HelmetWallpaper.app/
+*.dmg
+*.zip
+*.log
+
+# Legacy prototype scratch files
+prototype.html
+assets/
+App/Resources/wallpaper.html
+
+# Python / Blender scratch
+__pycache__/
+*.pyc
+*.blend1
+*.blend2
