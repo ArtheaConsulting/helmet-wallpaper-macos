@@ -34,6 +34,10 @@ private final class MetalWallpaperHost: NSObject, MTKViewDelegate {
         view.autoresizingMask = []
         view.colorPixelFormat = .bgra8Unorm_srgb
         view.depthStencilPixelFormat = .depth32Float
+        // Depth is cleared on every draw and never read after the render pass.
+        if device.supportsFamily(.apple1) {
+            view.depthStencilStorageMode = .memoryless
+        }
         view.sampleCount = device.supportsTextureSampleCount(sampleCount) ? sampleCount : 1
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.framebufferOnly = true
@@ -78,6 +82,9 @@ private final class MetalWallpaperHost: NSObject, MTKViewDelegate {
               let drawable = view.currentDrawable,
               let cmdBuf = commandQueue.makeCommandBuffer() else { return }
 
+        if view.depthStencilStorageMode == .memoryless {
+            rpd.depthAttachment.storeAction = .dontCare
+        }
         let now = CACurrentMediaTime()
         let renderTime = max(now, lastDrawTime + 1e-4)
         lastDrawTime = renderTime
@@ -106,6 +113,7 @@ final class WallpaperWindowManager: NSObject {
     private var screenIdleFPS: [Int] = []
     private var windowScreens: [NSScreen] = []
     private var screenResting: [Bool] = []
+    private var releasedDrawables: [Bool] = []
 
     private var occlusionTimer: Timer?
     private var nextIdleEventTimer: Timer?
@@ -284,6 +292,7 @@ final class WallpaperWindowManager: NSObject {
             windowScreens.append(screen)
             screenOccluded.append(false)
             screenResting.append(false)
+            releasedDrawables.append(false)
         }
 
         onScreensChanged?(Self.currentScreens())
@@ -291,6 +300,9 @@ final class WallpaperWindowManager: NSObject {
     }
 
     private func closeAllWindows() {
+        nextIdleEventTimer?.invalidate()
+        nextIdleEventTimer = nil
+        duoGlanceEndTime = 0
         for link in displayLinks {
             link.invalidate()
         }
@@ -307,6 +319,7 @@ final class WallpaperWindowManager: NSObject {
         screenIdleFPS.removeAll()
         windowScreens.removeAll()
         screenResting.removeAll()
+        releasedDrawables.removeAll()
         windows.removeAll()
         hosts.removeAll()
         renderers.removeAll()
@@ -360,7 +373,7 @@ final class WallpaperWindowManager: NSObject {
     }
 
     func triggerSpecialExpression() {
-        for r in renderers { r.triggerDropTheBass(config: config) }
+        for r in renderers { r.triggerDropTheBass(config: config, preview: true) }
         wakeAllVisibleScreens()
         tickAllScreens(force: true)
     }
@@ -547,6 +560,16 @@ final class WallpaperWindowManager: NSObject {
             let occludedThis = idx < screenOccluded.count ? screenOccluded[idx] : false
             let restingThis = idx < screenResting.count ? screenResting[idx] : false
             let shouldPause = globalPause || occludedThis || restingThis
+            // Keep the presented image. Release transient attachments only on
+            // occlusion or pause, avoiding churn on every blink.
+            if globalPause || occludedThis {
+                if !releasedDrawables[idx] {
+                    hosts[idx].mtkView.releaseDrawables()
+                    releasedDrawables[idx] = true
+                }
+            } else {
+                releasedDrawables[idx] = false
+            }
             if !globalPause && !occludedThis && restingThis {
                 anyVisibleResting = true
             }
@@ -572,7 +595,8 @@ final class WallpaperWindowManager: NSObject {
         // Arm zero-polling event-driven audio wake + single-shot autonomous blink/glance timer ONLY when resting!
         audioEngine.fft.wakeOnNextSignal = anyVisibleResting && (audioEngine.currentMode != .off)
         if anyVisibleResting {
-            scheduleNextIdleEventTimer()
+            // Periodic occlusion checks must not postpone an already scheduled blink.
+            if nextIdleEventTimer == nil { scheduleNextIdleEventTimer() }
         } else {
             nextIdleEventTimer?.invalidate()
             nextIdleEventTimer = nil
@@ -633,8 +657,12 @@ final class WallpaperWindowManager: NSObject {
         wakeAllVisibleScreens()
     }
 
-    /// Schedules ONE single-shot timer for the exact next autonomous blink, glance, wink, or Duo partner look
-    /// (~1 wake every 4-6 seconds instead of 40-60 wakes — lets Apple Silicon E-cores enter true deep idle!)
+    private var canStartDuo: Bool {
+        config.duoMode && config.gazeMode != "fixed" && renderers.count >= 2
+            && renderers.indices.contains { !screenOccluded[$0] && !renderers[$0].quietDesktop(config) }
+    }
+
+    /// One timer shared by the resting displays.
     private func scheduleNextIdleEventTimer() {
         nextIdleEventTimer?.invalidate()
         nextIdleEventTimer = nil
@@ -654,7 +682,7 @@ final class WallpaperWindowManager: NSObject {
         }
         guard hasResting else { return }
 
-        if config.duoMode && config.gazeMode != "fixed" && renderers.count >= 2 {
+        if canStartDuo {
             let visibleCount = (0..<renderers.count).filter { !($0 < screenOccluded.count && screenOccluded[$0]) }.count
             if visibleCount >= 2 {
                 let duoWait = max(0.25, nextDuoGlanceTime - now)
@@ -677,7 +705,7 @@ final class WallpaperWindowManager: NSObject {
         let now = CFAbsoluteTimeGetCurrent()
         let elapsed = max(0.05, now - lastIdleEventStamp)
 
-        if config.duoMode && config.gazeMode != "fixed" && renderers.count >= 2 && (now - lastMouseMoveTime) > 3.2 && now >= nextDuoGlanceTime {
+        if canStartDuo && (now - lastMouseMoveTime) > 3.2 && now >= nextDuoGlanceTime {
             let visibleCount = (0..<renderers.count).filter { !($0 < screenOccluded.count && screenOccluded[$0]) }.count
             if visibleCount >= 2 {
                 wakeAllVisibleScreens()
@@ -854,25 +882,25 @@ final class WallpaperWindowManager: NSObject {
     /// Avoids tearing down & recreating the CoreAudio HAL Aggregate Device on window occlusion
     /// (which causes audible speaker clicks/crackles on MacBook speakers!); only stops hardware on manual Pause or Screen Sleep.
     private func updateAudioSuspension() {
-        audioEngine.fft.isSuspended = config.paused || isScreenAsleep || isOccluded
         let shouldStopHardware = config.paused || isScreenAsleep
         audioEngine.setHardwareSuspended(shouldStopHardware)
+        audioEngine.fft.isSuspended = shouldStopHardware || isOccluded
     }
 
     private func notifyResourceState() {
         if config.paused {
-            onResourceStateChange?("En pause manuelle (0% GPU)")
+            onResourceStateChange?("Pause manuelle")
         } else if isScreenAsleep {
-            onResourceStateChange?("Veille écran (0% GPU)")
+            onResourceStateChange?("Écran en veille")
         } else if isOccluded {
-            onResourceStateChange?("Éco arrière-plan actif (0% GPU)")
+            onResourceStateChange?("Bureau masqué")
         } else {
             let visibleIndices = (0..<renderers.count).filter { !($0 < screenOccluded.count && screenOccluded[$0]) }
             let allResting = !visibleIndices.isEmpty && visibleIndices.allSatisfy { $0 < screenResting.count && screenResting[$0] }
             if allResting {
-                onResourceStateChange?("Repos éco (0% GPU)")
+                onResourceStateChange?("Rendu au repos")
             } else if isBatteryEcoActive {
-                onResourceStateChange?("Éco batterie • 30 fps")
+                onResourceStateChange?("Éco sur batterie")
             } else {
                 let anyHigh = visibleIndices.contains { renderers[$0].isHighActivity }
                 let fps = anyHigh ? "\(activeTargetFPS()) fps VSync" : "éco VSync"
@@ -897,7 +925,7 @@ final class WallpaperWindowManager: NSObject {
         if !force && (config.paused || isScreenAsleep || isOccluded) {
             return
         }
-        if !force && idx < screenOccluded.count && screenOccluded[idx] {
+        if idx < screenOccluded.count && screenOccluded[idx] {
             return
         }
 
@@ -921,7 +949,7 @@ final class WallpaperWindowManager: NSObject {
         let moved = movedNow || (now - lastMouseMoveTime) < 0.06
 
         // Multi-screen "Mode Duo Complice": neighboring monitors occasionally glance at each other & wink!
-        if config.duoMode && config.gazeMode != "fixed" && renderers.count >= 2 && (now - lastMouseMoveTime) > 3.2 {
+        if (duoGlanceEndTime > 0 || canStartDuo) && (now - lastMouseMoveTime) > 3.2 {
             let visibleIndices = (0..<renderers.count).filter { !($0 < screenOccluded.count && screenOccluded[$0]) }
             if visibleIndices.count >= 2 {
                 if duoGlanceEndTime > now {
@@ -938,7 +966,7 @@ final class WallpaperWindowManager: NSObject {
                         duoGlanceEndTime = 0
                         for r in renderers { r.setDuoGlance(x: 0, y: 0, active: false) }
                     }
-                    if now >= nextDuoGlanceTime {
+                    if now >= nextDuoGlanceTime && canStartDuo {
                         let sorted = visibleIndices.sorted { windows[$0].frame.origin.x < windows[$1].frame.origin.x }
                         duoLeftIdx = sorted.first!
                         duoRightIdx = sorted.last!
@@ -961,7 +989,6 @@ final class WallpaperWindowManager: NSObject {
         let kickSeq = snap?.kickSeq ?? 0
         let kickStr = snap?.kickStrength ?? 0
         let subLin  = snap?.subBassLinear ?? 0
-        let majorDropSeq = snap?.majorDropSeq ?? 0
 
         let nightDim = computeNightDimFactor()
         let frame = windows[idx].frame
@@ -982,7 +1009,7 @@ final class WallpaperWindowManager: NSObject {
             screenCfg.activeFlavorOverride = (screenCfg.helmetModel == "pop") ? config.popFlavor : config.poupouFlavor
         }
         renderers[idx].step(dt: dt, config: screenCfg, audioBins: bins, audioFresh: fresh,
-                            kickSeq: kickSeq, kickStrength: kickStr, subBassLinear: subLin, majorDropSeq: majorDropSeq)
+                            kickSeq: kickSeq, kickStrength: kickStr, subBassLinear: subLin, drop: snap?.drop)
         hosts[idx].renderFrame()
 
         // Event-driven GPU rest: once springs, eyes & audio completely settle, pause CADisplayLink (0.0% GPU!)

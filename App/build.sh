@@ -28,6 +28,7 @@ swiftc -O -target arm64-apple-macosx14.2 \
   "$ROOT/App/Sources/CharacterIcons.swift" \
   "$ROOT/App/Sources/SugarPopFlavors.swift" \
   "$ROOT/App/Sources/GlobalHotkeyManager.swift" \
+  "$ROOT/App/Sources/DropDetector.swift" \
   "$ROOT/App/Sources/AudioCaptureEngine.swift" \
   "$ROOT/App/Sources/HelmetSceneRenderer.swift" \
   "$ROOT/App/Sources/WallpaperWindowManager.swift" \
@@ -47,6 +48,7 @@ fi
 if [ -f "$ROOT/App/Resources/PopHelmet3D.bin" ]; then
   cp "$ROOT/App/Resources/PopHelmet3D.bin" "$RES_DIR/PopHelmet3D.bin"
 fi
+cp -R "$ROOT/App/Resources/Portraits" "$RES_DIR/"
 cp "$ROOT/App/Resources/Studio.hdr" "$RES_DIR/Studio.hdr"
 if [ -f "$ROOT/App/Resources/AppIcon.icns" ]; then
   cp "$ROOT/App/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"

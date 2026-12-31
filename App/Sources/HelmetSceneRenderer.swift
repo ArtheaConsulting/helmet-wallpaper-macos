@@ -174,6 +174,13 @@ final class HelmetSceneRenderer {
     private var autoGazeX: Double = 0
     private var autoGazeY: Double = 0
     private var nextAutoGlance: Double = 4.2
+    private var lastSoundTime: Double = 0
+
+    // In mouse-follow mode, let the head settle between interactions. Blinks,
+    // manual effects and the dedicated automatic gaze mode stay independent.
+    func quietDesktop(_ config: WallpaperConfig) -> Bool {
+        config.gazeMode == "living" && time - max(lastPointerMove, lastSoundTime) > 8
+    }
     private var gazeX: Double = 0
     private var gazeY: Double = 0
     private var gazeVelX: Double = 0
@@ -225,9 +232,6 @@ final class HelmetSceneRenderer {
     private var specialExprTimer: Double = 0
     private var specialExprDuration: Double = 1.85
     private var specialExprMix: Double = 0
-    private var dropExprCooldown: Double = 10.0
-    private var recentEnergyQuiet: Double = 0
-    private var preDropEnergyAvg: Double = 0.35
 
     // Major-Drop Beat-Synced LED Text Sequence: "DROP" -> "THE" -> "BASS"
     private var dropTextActive: Bool = false
@@ -235,7 +239,7 @@ final class HelmetSceneRenderer {
     private var dropTextStepAge: Double = 0.0
     private var dropTextPulse: Double = 0.0
     private var dropTextFadeOut: Double = 0.0   // 0..1 smooth exit after final "BASS" hold
-    private var lastConsumedMajorDropSeq: UInt64 = 0
+    private var lastConsumedDropID: UInt64 = 0
     private var lastKickStamp: Double = -10.0
     private var beatIntervalEst: Double = 0.468 // ~128 BPM default; adapts live to song kick tempo (92..171 BPM)!
 
@@ -256,8 +260,6 @@ final class HelmetSceneRenderer {
 
     private var eqActivity: Double = 0
     private var silenceTimer: Double = 99
-    private var bassSmooth: Double = 0
-    private var bassAvg: Double = 0
     private var kickEnergy: Double = 0
     private var earBassPulse: Double = 0
     private var lastConsumedKickSeq: UInt64 = 0
@@ -1563,7 +1565,7 @@ final class HelmetSceneRenderer {
         if config.livingExpressions {
             nextSec = min(nextSec, max(0.15, nextAutoWink))
         }
-        if config.gazeMode != "fixed" && !duoGlanceActive {
+        if config.gazeMode != "fixed" && !duoGlanceActive && !quietDesktop(config) {
             nextSec = min(nextSec, max(0.15, nextAutoGlance))
         }
         return nextSec
@@ -1590,7 +1592,7 @@ final class HelmetSceneRenderer {
                     shouldWake = true
                 }
             }
-            if config.gazeMode != "fixed" && !duoGlanceActive {
+            if config.gazeMode != "fixed" && !duoGlanceActive && !quietDesktop(config) {
                 nextAutoGlance -= dt
                 if nextAutoGlance <= 0 {
                     if abs(autoGazeX) > 0.15 || abs(autoGazeY) > 0.12 {
@@ -1665,7 +1667,7 @@ final class HelmetSceneRenderer {
     }
 
     /// Triggers the beat-synced "DROP" -> "THE" -> "BASS" panoramic LED matrix sequence!
-    func triggerDropTheBass(config: WallpaperConfig) {
+    func triggerDropTheBass(config: WallpaperConfig, preview: Bool = false) {
         guard !bootActive else { return }
         isResting = false
         dropTextActive = true
@@ -1677,7 +1679,7 @@ final class HelmetSceneRenderer {
         specialExprMix = 0.0
         isWinking = false
         winkAmount = 0.0
-        if config.shockwaveIntensity > 0.01 {
+        if preview && config.shockwaveIntensity > 0.01 {
             spawnEarShockwave(power: 1.15, softness: config.shockwaveSoftness)
         }
     }
@@ -1710,7 +1712,7 @@ final class HelmetSceneRenderer {
 
     // MARK: - Main Frame Step
     func step(dt rawDt: Double, config: WallpaperConfig, audioBins: [Float], audioFresh: Bool,
-              kickSeq: UInt64 = 0, kickStrength: Float = 0, subBassLinear: Float = 0, majorDropSeq: UInt64 = 0) {
+              kickSeq: UInt64 = 0, kickStrength: Float = 0, subBassLinear: Float = 0, drop: DropEvent? = nil) {
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         defer { SCNTransaction.commit() }
@@ -1779,6 +1781,9 @@ final class HelmetSceneRenderer {
             } else if duoGlanceActive && config.duoMode {
                 targetGazeX = duoGlanceX
                 targetGazeY = duoGlanceY
+            } else if quietDesktop(config) {
+                autoGazeX = 0
+                autoGazeY = 0
             } else {
                 nextAutoGlance -= dt
                 if nextAutoGlance <= 0 {
@@ -1904,8 +1909,8 @@ final class HelmetSceneRenderer {
                 isBlinking = false
                 blinkAmount = 0
                 if doubleBlinkQueued {
-                    doubleBlinkQueued = false
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.11) { [weak self] in
+                        self?.doubleBlinkQueued = false
                         if let self = self, !self.bootActive { self.triggerBlink(allowDouble: false) }
                     }
                 }
@@ -1946,7 +1951,6 @@ final class HelmetSceneRenderer {
             winkAmount = 0
         }
 
-        dropExprCooldown = max(0.0, dropExprCooldown - dt)
         if specialExprTimer > 0 {
             specialExprTimer = max(0.0, specialExprTimer - dt)
             let p = specialExprTimer / max(0.1, specialExprDuration)
@@ -1959,19 +1963,10 @@ final class HelmetSceneRenderer {
 
         // 5. Audio FFT Processing (64 Logarithmic Musical Bands: 35 Hz -> 16 kHz + Audio-Rate Spectral Flux Kicks!)
         var hasAudio = false
-        var rawSubBass = 0.0, rawBass = 0.0, rawMid = 0.0, rawHigh = 0.0
+        var rawBass = 0.0, rawMid = 0.0, rawHigh = 0.0
         let sens = config.audioSensitivity
 
         if audioFresh && audioBins.count >= 64 {
-            // Sub-bass & Kick (bands 0..7 = 35..120 Hz)
-            var subPeak = 0.0
-            for i in 0...7 {
-                let v = Double(audioBins[i])
-                rawSubBass += v
-                if v > subPeak { subPeak = v }
-            }
-            rawSubBass = min(1.25, ((rawSubBass / 8.0) * 0.45 + subPeak * 0.55) * 1.02 * sens)
-
             // Bassline & Warmth (bands 0..14 = 35..260 Hz)
             for i in 0...14 { rawBass += Double(audioBins[i]) }
             rawBass = min(1.25, (rawBass / 15.0) * 1.02 * sens)
@@ -1986,6 +1981,7 @@ final class HelmetSceneRenderer {
 
             if rawBass + rawMid + rawHigh > 0.042 {
                 hasAudio = true
+                lastSoundTime = time
                 silenceTimer = 0
             } else {
                 silenceTimer += dt
@@ -2064,36 +2060,14 @@ final class HelmetSceneRenderer {
             for r in 0..<baseRows { rowEnergy[r] *= decay; rowPeak[r] *= decay }
         }
 
-        // Fast-falling sub-bass baseline so consecutive kicks at 120-160 BPM NEVER suppress the next beat!
-        let avgRate = rawSubBass > bassAvg ? 1.4 : 6.5
-        bassAvg += (rawSubBass - bassAvg) * min(1.0, dt * avgRate)
         earShockCooldown = max(0.0, earShockCooldown - dt)
 
-        // Primary trigger: Audio-rate Spectral Flux onset detector (catches EVERY single kick with ~10ms precision!)
-        var firedKick = false
-        var kickPower = 0.0
-        if audioFresh && kickSeq != lastConsumedKickSeq {
-            let hadPrior = (lastConsumedKickSeq != 0)
-            lastConsumedKickSeq = kickSeq
-            if hadPrior || kickStrength > 0.1 {
-                let scaled = min(1.25, Double(kickStrength) * max(0.45, sens))
-                if scaled > 0.24 {
-                    firedKick = true
-                    kickPower = scaled
-                }
-            }
-        } else if audioFresh && kickSeq == 0 {
-            // Fallback for synthetic/offline bin testing when audio-rate detector isn't feeding kickSeq
-            let kickDelta = rawSubBass - max(bassSmooth * 0.88, bassAvg * 1.02)
-            if kickDelta > 0.05 && rawSubBass > 0.16 {
-                firedKick = true
-                kickPower = min(1.15, 0.56 + kickDelta * 2.4)
-            }
-        }
-
-        let subLinScaled = min(1.25, Double(subBassLinear) * sens)
-        let fullEnergy = rawSubBass * 0.45 + rawMid * 0.35 + rawHigh * 0.20
-        preDropEnergyAvg += (fullEnergy - preDropEnergyAvg) * min(1.0, dt * 0.35)
+        // EQ bars, treble and the text animation cannot synthesize a kick.
+        let newKick = audioFresh && kickSeq != lastConsumedKickSeq
+        if newKick { lastConsumedKickSeq = kickSeq }
+        let kickPower = min(1.25, Double(kickStrength) * max(0.45, sens))
+        let firedKick = newKick && kickPower > 0.24
+        let subLinScaled = audioFresh ? min(1.25, Double(subBassLinear) * sens) : 0
 
         // Track live beat interval from consecutive real kicks (clamped to 92..171 BPM) so DROP -> THE -> BASS locks to song tempo!
         if firedKick {
@@ -2119,10 +2093,6 @@ final class HelmetSceneRenderer {
                     dropTextStep += 1
                     dropTextStepAge = 0.0
                     dropTextPulse = 1.0
-                    if config.shockwaveIntensity > 0.01 && earShockCooldown <= 0 {
-                        spawnEarShockwave(power: dropTextStep == 2 ? 1.22 : 0.96, softness: config.shockwaveSoftness)
-                        earShockCooldown = 0.145
-                    }
                 }
             } else {
                 // Step 2 ("BASS"): pulse bright on any bass kicks while held, then fade smoothly back to live EQ!
@@ -2141,15 +2111,16 @@ final class HelmetSceneRenderer {
             }
         }
 
-        // 1) Volume- & Mastering-Independent MAJOR DROP event straight from audio-rate FFT detector!
-        var firedMajorDrop = false
-        if audioFresh && majorDropSeq != lastConsumedMajorDropSeq {
-            lastConsumedMajorDropSeq = majorDropSeq
-            if !bootActive && config.dropTextEnabled && !dropTextActive {
-                firedMajorDrop = true
-                triggerDropTheBass(config: config)
-                dropExprCooldown = 16.0
-                recentEnergyQuiet = 0
+        // Consume a confirmed transition once per screen, even if its first kick
+        // was in a previous frame. Visual gain only affects the ordinary pulses.
+        if audioFresh, let drop, drop.id != lastConsumedDropID {
+            lastConsumedDropID = drop.id
+            if !bootActive && !dropTextActive {
+                if drop.kind == .major && config.dropTextEnabled {
+                    triggerDropTheBass(config: config)
+                } else if config.dropExpressions {
+                    triggerSpecialExpression(duration: 1.80)
+                }
             }
         }
 
@@ -2159,27 +2130,9 @@ final class HelmetSceneRenderer {
                 spawnEarShockwave(power: kickPower, softness: config.shockwaveSoftness)
                 earShockCooldown = 0.145
             }
-            if !firedMajorDrop && !bootActive && config.dropExpressions && !dropTextActive && dropExprCooldown <= 0 {
-                // 2) Moderate musical drop -> joyful Hearts (♥ ♥) / Energy Chevrons (> <)
-                let buildupDrop = (recentEnergyQuiet >= 0.85 && kickPower >= 0.68 && (rawSubBass >= 0.34 || subLinScaled >= 0.32))
-                let explosiveDrop = (kickPower >= 0.96 && rawSubBass > bassAvg * 1.90 && fullEnergy > max(0.32, preDropEnergyAvg * 1.45))
-                if buildupDrop || explosiveDrop {
-                    triggerSpecialExpression(duration: 1.80)
-                    dropExprCooldown = 14.0
-                    recentEnergyQuiet = 0
-                }
-            }
-        }
-        if eqActivity > 0.15 && subLinScaled < 0.20 && rawSubBass < 0.26 {
-            recentEnergyQuiet = min(3.0, recentEnergyQuiet + dt)
-        } else if rawSubBass > 0.42 || subLinScaled > 0.40 {
-            recentEnergyQuiet = max(0.0, recentEnergyQuiet - dt * 2.2)
         }
         kickEnergy *= exp(-dt * 10.5)
-        bassSmooth += (rawBass - bassSmooth) * min(1.0, dt * 16.0)
-
-        let bassTransient = max(0.0, rawSubBass - bassAvg * 0.55)
-        let targetEarBass = min(1.0, max(bassTransient * 1.35, subLinScaled * 0.75) + kickEnergy * 0.88)
+        let targetEarBass = min(1.0, subLinScaled * 0.75 + kickEnergy * 0.88)
         let earRate = targetEarBass > earBassPulse ? 38.0 : 12.0
         earBassPulse += (targetEarBass - earBassPulse) * min(1.0, dt * earRate)
 
@@ -2329,10 +2282,9 @@ final class HelmetSceneRenderer {
             && focusReleaseTimer <= 0
 
         // 6. Update GPU Ear Rings, Studio Rims, Ambient Halo & Flavor Uniforms (skip redundant SceneKit mutations!)
-        let bassSwell = min(1.0, earBassPulse) * eqActivity
+        let bassSwell = min(1.0, earBassPulse)
         let idleRing = 0.78 + 0.05 * sin(time * 1.6)
-        let musicRing = 0.18 + bassSwell * 1.38
-        let ringGain = earPower * (idleRing * (1.0 - eqActivity) + musicRing * eqActivity + chargePulseBoost * 0.65) * (0.78 + 0.22 * nightDim)
+        let ringGain = earPower * (idleRing + bassSwell * 0.78 + chargePulseBoost * 0.65) * (0.78 + 0.22 * nightDim)
         let ringTemp = min(1.0, bassSwell + chargePulseBoost)
 
         if abs(ringGain - lastRingGain) > 0.012 {
@@ -2734,32 +2686,35 @@ final class HelmetSceneRenderer {
 
     @inline(__always)
     private func stampDot(_ buf: inout [UInt8], w: Int, h: Int, cx: Double, cy: Double, rx: Double, ry: Double, r: Double, g: Double, b: Double) {
-        let x0 = max(0, Int(floor(cx - rx - 1.0)))
-        let x1 = min(w - 1, Int(ceil(cx + rx + 1.0)))
-        let y0 = max(0, Int(floor(cy - ry - 1.0)))
-        let y1 = min(h - 1, Int(ceil(cy + ry + 1.0)))
+        // Clip to pixel centres before rasterizing. Walk a single borrowed buffer
+        // per dot, keeping the original double-precision falloff and byte rounding.
+        let radiusX = max(0.35, rx)
+        let radiusY = max(0.35, ry)
+        let x0 = max(0, Int(ceil(cx - radiusX - 0.5)))
+        let x1 = min(w - 1, Int(floor(cx + radiusX - 0.5)))
+        let y0 = max(0, Int(ceil(cy - radiusY - 0.5)))
+        let y1 = min(h - 1, Int(floor(cy + radiusY - 0.5)))
         guard x0 <= x1, y0 <= y1 else { return }
-        let invRx = 1.0 / max(0.35, rx)
-        let invRy = 1.0 / max(0.35, ry)
-        for y in y0...y1 {
-            let dy = (Double(y) + 0.5 - cy) * invRy
-            let dy2 = dy * dy
-            if dy2 >= 1.25 { continue }
-            let rowOff = y * w * 4
-            for x in x0...x1 {
-                let dx = (Double(x) + 0.5 - cx) * invRx
-                let d2 = dx * dx + dy2
-                if d2 >= 1.0 { continue }
-                // Crisp diode core with smooth anti-aliased falloff
-                let wgt = (1.0 - d2) * (1.0 - d2 * 0.45)
-                let idx = rowOff + x * 4
-                let nr = Int(buf[idx + 0]) + Int(r * wgt * 255.0)
-                let ng = Int(buf[idx + 1]) + Int(g * wgt * 255.0)
-                let nb = Int(buf[idx + 2]) + Int(b * wgt * 255.0)
-                buf[idx + 0] = UInt8(nr > 255 ? 255 : nr)
-                buf[idx + 1] = UInt8(ng > 255 ? 255 : ng)
-                buf[idx + 2] = UInt8(nb > 255 ? 255 : nb)
-                buf[idx + 3] = 255
+        let invRx = 1.0 / radiusX
+        let invRy = 1.0 / radiusY
+        buf.withUnsafeMutableBufferPointer { pixels in
+            precondition(pixels.count >= w * h * 4)
+            let base = pixels.baseAddress!
+            for y in y0...y1 {
+                let dy = (Double(y) + 0.5 - cy) * invRy
+                let dy2 = dy * dy
+                let row = base + y * w * 4
+                for x in x0...x1 {
+                    let dx = (Double(x) + 0.5 - cx) * invRx
+                    let d2 = dx * dx + dy2
+                    if d2 >= 1.0 { continue }
+                    let wgt = (1.0 - d2) * (1.0 - d2 * 0.45)
+                    let pixel = row + x * 4
+                    pixel[0] = UInt8(clamping: Int(pixel[0]) + Int(r * wgt * 255.0))
+                    pixel[1] = UInt8(clamping: Int(pixel[1]) + Int(g * wgt * 255.0))
+                    pixel[2] = UInt8(clamping: Int(pixel[2]) + Int(b * wgt * 255.0))
+                    pixel[3] = 255
+                }
             }
         }
     }

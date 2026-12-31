@@ -17,7 +17,7 @@ struct AudioSnapshot {
     let kickSeq: UInt64       // Monotonic counter incremented on every detected sub-bass kick onset
     let kickStrength: Float   // 0.0 .. 1.25 normalized kick transient impact
     let subBassLinear: Float  // Instantaneous 36..95 Hz sub-bass level (fast attack, smooth decay)
-    let majorDropSeq: UInt64  // Monotonic counter incremented ONLY on true major musical drops!
+    let drop: DropEvent?
 }
 
 /// Real-time 2048-point Hann-windowed FFT (~23.4 Hz bin resolution at 48 kHz!)
@@ -62,22 +62,18 @@ final class RealTimeFFT {
     private var prevSubLin2: Float = 0
     private var subFloor: Float = 0
     private var fluxAvg: Float = 0.008
+    private var pendingFlux: Float = 0
+    private var bassPresentSec: Float = 0
     private var subBassFast: Float = 0
     private var kickSeq: UInt64 = 0
     private var lastKickStrength: Float = 0
     private var lastKickTime: CFAbsoluteTime = 0
 
-    // Volume- & Mastering-Independent Audio-Rate Major Drop Detector state
-    private var majorDropSeq: UInt64 = 0
-    private var lastMajorDropTime: CFAbsoluteTime = -100
-    private var subShortAvg: Float = 0
-    private var subLongAvg: Float = 0
-    private var midHighShortAvg: Float = 0
-    private var songPlaySec: Float = 0
-    private var songSilenceSec: Float = 10
-    private var buildupSec: Float = 0
-    private var preDropGapSec: Float = 0
-    private var lastHeavyKickTime: Double = -100
+    private var detector = DropDetector()
+    private var dropID: UInt64 = 0
+    private var latestDrop: DropEvent?
+    private var dropTime: Double = 0
+    private var bassEnd = 6
     private var audioClockSec: Double = 0
 
     private let lock = NSLock()
@@ -133,10 +129,12 @@ final class RealTimeFFT {
             ranges.append((b0, b1))
         }
         self.bandRanges = ranges
-        // Strict pure Sub-Bass & Kick fundamental window: 36 Hz -> 95 Hz (below snare/vocal fundamentals!)
+        // Approximate 36–95 Hz with the nearest available FFT bins.
         self.subBinStart = max(1, Int(round(36.0 / binHz)))
-        self.subBinEnd   = max(self.subBinStart + 1, min(halfSize - 1, Int(round(95.0 / binHz))))
-        // Mid/Snare/Vocal reference window: 260 Hz -> 4000 Hz (used to reject snare/vocal false kick triggers!)
+        self.subBinEnd   = max(self.subBinStart, min(halfSize - 1, Int(round(95.0 / binHz))))
+        // Include kick body and bass lines above the sub band for drop detection.
+        self.bassEnd = max(subBinEnd, Int(round(135 / binHz)))
+        // Midrange reference for the drop detector.
         self.midBinStart = max(self.subBinEnd + 2, Int(round(260.0 / binHz)))
         self.midBinEnd   = max(self.midBinStart + 1, min(halfSize - 1, Int(round(4000.0 / binHz))))
     }
@@ -155,18 +153,13 @@ final class RealTimeFFT {
         prevSubLin2 = 0
         subFloor = 0
         fluxAvg = 0.008
+        pendingFlux = 0
+        bassPresentSec = 0
         subBassFast = 0
         lastKickStrength = 0
         lastKickTime = 0
-        lastMajorDropTime = -100
-        subShortAvg = 0
-        subLongAvg = 0
-        midHighShortAvg = 0
-        songPlaySec = 0
-        songSilenceSec = 10
-        buildupSec = 0
-        preDropGapSec = 0
-        lastHeavyKickTime = -100
+        detector = DropDetector()
+        latestDrop = nil
         audioClockSec = 0
         lastSampleTime = 0
         samplesSinceFFT = 0
@@ -355,33 +348,39 @@ final class RealTimeFFT {
                     smoothedBins[i] = smoothedBins[i] * alpha + shaped * (1.0 - alpha)
                 }
 
-                // 2) Strict Pure Sub-Bass Kick Onset Detector (36 Hz -> 95 Hz) with Mid/Snare Rejection Gate!
-                // Guarantees ONLY genuine bass / kick hits trigger ear shockwaves (never snares, claps, or vocals!).
-                var subEnergySum: Float = 0
-                var subPeakMag: Float = 0
-                let subCount = Float(subBinEnd - subBinStart + 1)
-                for b in subBinStart...subBinEnd {
-                    let mag = sqrtf(max(0, magsScratch[b] * normFactor))
-                    subEnergySum += mag
-                    if mag > subPeakMag { subPeakMag = mag }
+                // Sum linear FFT power before EQ tilt, log compression and visual gain.
+                // The old peak comparison ignored everything above 4 kHz and the
+                // low mids just above the kick band. A sharp attack leaks into both.
+                var subPower: Float = 0
+                var lowPower: Float = 0
+                var bodyPower: Float = 0
+                var totalPower: Float = 0
+                var adjacentPower: Float = 0
+                magsScratch.withUnsafeBufferPointer { mags in
+                    let base = mags.baseAddress!
+                    vDSP_sve(base + subBinStart, 1, &subPower, vDSP_Length(subBinEnd - subBinStart + 1))
+                    vDSP_sve(base + subBinStart, 1, &lowPower, vDSP_Length(bassEnd - subBinStart + 1))
+                    vDSP_sve(base + subBinEnd + 1, 1, &adjacentPower, vDSP_Length(midBinStart - subBinEnd - 1))
+                    vDSP_sve(base + midBinStart, 1, &bodyPower, vDSP_Length(midBinEnd - midBinStart + 1))
+                    // Bin zero packs DC and Nyquist for the real transform.
+                    vDSP_sve(base + 1, 1, &totalPower, vDSP_Length(halfSize - 1))
                 }
-                let subNow = subPeakMag * 0.72 + (subEnergySum / subCount) * 0.28
 
-                // Mid/Snare/Vocal energy (260 -> 4000 Hz) to verify bass dominance on transients
-                var midPeakMag: Float = 0
-                var midEnergySum: Float = 0
-                let midCount = Float(max(1, midBinEnd - midBinStart + 1))
-                for b in midBinStart...midBinEnd {
-                    let mag = sqrtf(max(0, magsScratch[b] * normFactor))
-                    midEnergySum += mag
-                    if mag > midPeakMag { midPeakMag = mag }
-                }
-                let midNow = midPeakMag * 0.55 + (midEnergySum / midCount) * 0.45
+                // Both the ring envelope and the kick must be supported by bass
+                // over consecutive windows. Reject broadband clicks and low-mid bleed.
+                let subNow = sqrtf(subPower * normFactor)
+                let bassPresent = subNow > 0.0015 && subPower > totalPower * 0.14
+                    && subPower > adjacentPower * 0.85
+                bassPresentSec = bassPresent ? min(1, bassPresentSec + hopDt) : 0
+                let confirmed = bassPresentSec >= max(0.014, hopDt * 2)
 
                 // Positive half-wave flux strictly on 36..95 Hz over 1..2 hops (10..21ms)
                 let subFlux1 = max(0, subNow - prevSubLin1)
                 let subFlux2 = max(0, subNow - prevSubLin2)
-                let onsetFlux = max(subFlux1, subFlux2 * 0.80)
+                // Keep the leading edge while waiting for confirmation, especially
+                // for a pitch sweep that peaks in the first window at 96 kHz.
+                let onsetFlux = max(pendingFlux, max(subFlux1, subFlux2 * 0.80))
+                pendingFlux = bassPresent && !confirmed ? onsetFlux : 0
 
                 // Fast-falling trough floor: rises slowly during kicks (never blocks the next 128-150 BPM beat!),
                 // drops quickly between beats so every consecutive kick crosses cleanly!
@@ -395,99 +394,28 @@ final class RealTimeFFT {
                 fluxAvg = fluxAvg * 0.965 + subFlux1 * 0.035
 
                 // Instantaneous smoothed sub-bass visual envelope (strictly 36..95 Hz)
-                let subVisual = min(1.25, subNow * 5.0)
+                let subVisual: Float = confirmed ? min(1.25, subNow * 4.0) : 0
                 let subRate: Float = subVisual > subBassFast ? 0.42 : 0.80
                 subBassFast = subBassFast * subRate + subVisual * (1.0 - subRate)
 
                 let dtSinceKick = now - lastKickTime
                 let fluxThresh = max(0.0012, fluxAvg * 1.55)
-                // Bass dominance ratio: true kicks have strong 36-95 Hz relative to mids; snares/claps/vocals fail this gate!
-                let bassDominance = subNow / max(0.0008, subNow + midNow * 0.52)
-                var kickedThisHop = false
-                var hopKickStrength: Float = 0
-                if dtSinceKick >= 0.145
+                if confirmed && dtSinceKick >= 0.145
                     && subNow > 0.0032
                     && onsetFlux > fluxThresh
-                    && subNow > subFloor * 1.18
-                    && bassDominance > 0.40
-                    && subNow > midNow * 0.34 {
+                    && subNow > subFloor * 1.18 {
                     kickSeq &+= 1
                     let relPunch = onsetFlux / max(0.002, fluxThresh)
-                    hopKickStrength = min(1.25, max(0.48, 0.40 + relPunch * 0.28 + subNow * 2.2))
-                    lastKickStrength = hopKickStrength
+                    lastKickStrength = min(1.25, max(0.48, 0.40 + relPunch * 0.28 + subNow * 2.2))
                     lastKickTime = now
-                    kickedThisHop = true
                 }
 
-                // 3) Volume- & Mastering-Independent Major Musical Drop Detector (runs at sample-accurate ~94 Hz hop rate!)
-                // Detects the universal spectral signature of a true drop even on brickwall-mastered EDM/Pop or low speaker volume:
-                //   extended bass-recessed buildup/riser (high mids/highs, low 36-95 Hz sub-bass, no heavy kicks)
-                //   or dramatic pre-drop pause, slammed by a massive 36-95 Hz sub-bass re-entry!
-                let totalMag = subNow + midNow
-                if totalMag > 0.0018 {
-                    songPlaySec = min(60.0, songPlaySec + hopDt)
-                    songSilenceSec = 0
-                } else {
-                    songSilenceSec = min(10.0, songSilenceSec + hopDt)
-                    if songSilenceSec > 2.4 {
-                        songPlaySec = 0
-                        buildupSec = 0
-                        preDropGapSec = 0
-                        subLongAvg = 0
-                    }
+                if let kind = detector.process(bass: sqrtf(lowPower * normFactor),
+                                                body: sqrtf(bodyPower * normFactor), dt: hopDt) {
+                    dropID &+= 1
+                    latestDrop = DropEvent(id: dropID, kind: kind)
+                    dropTime = now
                 }
-
-                // Check for MAJOR DROP *before* updating subShortAvg so the drop beat itself compares cleanly against the buildup!
-                let timeSinceHeavy = now - lastHeavyKickTime
-                let timeSinceDrop  = now - lastMajorDropTime
-                if kickedThisHop && songPlaySec >= 3.8 && timeSinceDrop >= 26.0 && bassDominance > 0.42 {
-                    let subJumpRatio = subNow / max(0.0008, subShortAvg)
-                    let strongVsSong = subNow >= max(0.0045, subLongAvg * 0.85)
-                    // (A) Classic EDM/Pop/Electro riser or breakdown (>= 2.1s without heavy sub-bass) -> big sub slam!
-                    let riserDrop = (buildupSec >= 2.1 && timeSinceHeavy >= 1.75 && subJumpRatio >= 2.10 && strongVsSong && hopKickStrength >= 0.58)
-                    // (B) Dramatic pre-drop silence/vocal cut (0.11..0.95s gap right after >= 1.3s buildup) -> big sub slam!
-                    let pauseDrop = (buildupSec >= 1.3 && preDropGapSec >= 0.11 && preDropGapSec <= 0.95 && subJumpRatio >= 1.85 && strongVsSong && hopKickStrength >= 0.55)
-                    if riserDrop || pauseDrop {
-                        majorDropSeq &+= 1
-                        lastMajorDropTime = now
-                        buildupSec = 0
-                        preDropGapSec = 0
-                    }
-                }
-
-                // Update buildup / drop-pause / heavy-kick trackers
-                let isHeavySubKick = kickedThisHop && subNow >= max(0.0038, subLongAvg * 0.72) && bassDominance > 0.40
-                if isHeavySubKick {
-                    lastHeavyKickTime = now
-                }
-
-                // Is the track currently in a bass-recessed buildup / breakdown / high-pass riser?
-                let subRecessed = (subNow < max(0.0030, subLongAvg * 0.56)) && (subNow < midNow * 0.48 || subNow < 0.0025)
-                if songPlaySec >= 1.5 && subRecessed {
-                    if midNow > 0.0020 {
-                        // Active musical riser / vocal / snare roll (no sub-bass) -> builds drop tension!
-                        buildupSec = min(10.0, buildupSec + hopDt * 1.10)
-                        preDropGapSec = max(0, preDropGapSec - hopDt * 2.0)
-                    } else if buildupSec >= 1.0 && totalMag < 0.0025 {
-                        // Dramatic pre-drop pause right before Beat 1!
-                        preDropGapSec = min(1.5, preDropGapSec + hopDt)
-                    }
-                } else if subNow >= max(0.0045, subLongAvg * 0.80) && bassDominance > 0.42 {
-                    // Sustained heavy sub-bass -> decay buildup state (we're already in the chorus/groove)
-                    buildupSec = max(0, buildupSec - hopDt * 2.4)
-                    preDropGapSec = 0
-                }
-
-                // Smooth short (1.4s) and long (5.0s) raw magnitude baselines
-                let aShort = min(1.0, hopDt / 1.4)
-                let aLong  = min(1.0, hopDt / 5.0)
-                subShortAvg += (subNow - subShortAvg) * aShort
-                if subNow > subLongAvg {
-                    subLongAvg += (subNow - subLongAvg) * min(1.0, hopDt / 2.2)
-                } else {
-                    subLongAvg += (subNow - subLongAvg) * aLong
-                }
-                midHighShortAvg += (midNow - midHighShortAvg) * aShort
 
                 prevSubLin2 = prevSubLin1
                 prevSubLin1 = subNow
@@ -502,9 +430,9 @@ final class RealTimeFFT {
             bins: smoothedBins,
             fresh: (CFAbsoluteTimeGetCurrent() - lastSampleTime) < 0.45,
             kickSeq: kickSeq,
-            kickStrength: lastKickStrength,
+            kickStrength: audioClockSec - lastKickTime < 0.15 ? lastKickStrength : 0,
             subBassLinear: subBassFast,
-            majorDropSeq: majorDropSeq
+            drop: audioClockSec - dropTime < 0.20 ? latestDrop : nil
         )
         lock.unlock()
         return snap
@@ -513,8 +441,7 @@ final class RealTimeFFT {
 
 /// Captures macOS System Audio via CoreAudio Process Tap (macOS 14.2+, zero virtual drivers)
 /// or Microphone / Audio Interface via AVAudioEngine.
-/// Automatically stops the CoreAudio tap when the desktop is occluded/paused so macOS clears
-/// its menu bar audio-listening indicator whenever you work inside apps!
+/// Pausing or sleeping stops the tap. Occlusion only suspends sample processing.
 final class AudioCaptureEngine {
     let fft = RealTimeFFT()
     private(set) var currentMode: AudioSourceMode = .off
@@ -549,7 +476,6 @@ final class AudioCaptureEngine {
     }
 
     /// Cleanly suspends or resumes the CoreAudio tap / microphone hardware off the main thread!
-    /// Stopping the tap when occluded removes the macOS menu bar listening indicator & cuts audio CPU to 0%.
     func setHardwareSuspended(_ suspended: Bool) {
         guard suspended != isHardwareSuspended else { return }
         isHardwareSuspended = suspended

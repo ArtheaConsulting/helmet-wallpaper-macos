@@ -317,6 +317,7 @@ struct CustomWallpaperPreset: Identifiable, Codable, Equatable {
     var audioSensitivity: Double
     var livingExpressions: Bool
     var dropExpressions: Bool
+    var dropTextEnabled: Bool?  // Optional for presets saved with 1.0
     var duoMode: Bool
 }
 

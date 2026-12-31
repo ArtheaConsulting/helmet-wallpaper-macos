@@ -54,31 +54,13 @@ private struct LiveAudioMeterView: View {
     }
 }
 
-/// Dedicated 1-line header subtitle so live GPU/rest status updates NEVER invalidate SettingsView layout!
-private struct SettingsStatusSubtitleView: View {
-    @ObservedObject var status: SettingsStatusStore
-    let isOff: Bool
-    let accentColor: Color
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(isOff ? Color.gray : accentColor)
-                .frame(width: 6, height: 6)
-                .shadow(color: isOff ? .clear : accentColor, radius: 4)
-            Text("\(status.audioStatusText) • \(status.resourceStatusText)")
-                .font(.system(size: 10.5))
-                .foregroundColor(.white.opacity(0.60))
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .frame(height: 14)
-    }
-}
-
 /// Observable bridge connecting SwiftUI Settings <-> WallpaperWindowManager & AudioCaptureEngine
 final class WallpaperSettingsStore: ObservableObject {
+    @Published fileprivate var page: SettingsPage = .characters
+    @Published fileprivate var selection = ""
+    @Published fileprivate var confirmReset = false
+    @Published fileprivate var pendingDelete: CustomWallpaperPreset?
+    @Published fileprivate var applied = ""
     @Published var helmetModel: String
     @Published var perScreenModels: [String: String]
     @Published var poupouFlavor: String
@@ -117,7 +99,6 @@ final class WallpaperSettingsStore: ObservableObject {
     @Published var audioMode: AudioSourceMode
     @Published var launchAtLogin: Bool
     @Published var customPresets: [CustomWallpaperPreset] = []
-    @Published var isAddingPreset: Bool = false
     @Published var newPresetName: String = ""
     let statusStore = SettingsStatusStore()
     let meterStore = AudioMeterStore()
@@ -242,8 +223,11 @@ final class WallpaperSettingsStore: ObservableObject {
             // Reset per-screen flavor override when changing character so Poupou starts Glacier & Pop starts Framboise
             perScreenFlavors.removeValue(forKey: screenID)
         }
-        // Keep primary helmetModel synced with first screen for accent theme consistency
+        // Preserve the effective selection on displays still inheriting the default.
         if connectedScreens.first?.id == screenID {
+            for other in connectedScreens.dropFirst() where perScreenModels[other.id] == nil {
+                perScreenModels[other.id] = helmetModel
+            }
             helmetModel = model
         }
         notifyConfig()
@@ -261,6 +245,9 @@ final class WallpaperSettingsStore: ObservableObject {
         let model = modelForScreen(screenID)
         perScreenFlavors[screenID] = flavorID
         if connectedScreens.first?.id == screenID {
+            for other in connectedScreens.dropFirst() where modelForScreen(other.id) == model && perScreenFlavors[other.id] == nil {
+                perScreenFlavors[other.id] = flavorForScreen(other.id)
+            }
             if model == "pop" { popFlavor = flavorID } else { poupouFlavor = flavorID }
         }
         notifyConfig()
@@ -288,6 +275,9 @@ final class WallpaperSettingsStore: ObservableObject {
     func setEqStyle(_ style: String, forScreen screenID: String) {
         perScreenEqStyles[screenID] = style
         if connectedScreens.first?.id == screenID {
+            for other in connectedScreens.dropFirst() where perScreenEqStyles[other.id] == nil {
+                perScreenEqStyles[other.id] = eqStyleForScreen(other.id)
+            }
             eqStyle = style
         }
         notifyConfig()
@@ -375,6 +365,7 @@ final class WallpaperSettingsStore: ObservableObject {
             audioSensitivity: audioSensitivity,
             livingExpressions: livingExpressions,
             dropExpressions: dropExpressions,
+            dropTextEnabled: dropTextEnabled,
             duoMode: duoMode
         )
         customPresets.append(preset)
@@ -405,6 +396,7 @@ final class WallpaperSettingsStore: ObservableObject {
         audioSensitivity = p.audioSensitivity
         livingExpressions = p.livingExpressions
         dropExpressions = p.dropExpressions
+        dropTextEnabled = p.dropTextEnabled ?? dropTextEnabled
         duoMode = p.duoMode
         isUpdating = false
         notifyConfig()
@@ -527,6 +519,8 @@ final class WallpaperSettingsStore: ObservableObject {
         chargeAnimStyle = "eyes"
         flavorRotationMode = "off"
         globalHotkeysEnabled = false
+        preferredFPS = 30
+        dropTextEnabled = true
         autoPauseBackground = true
         allScreens = true
         paused = false
@@ -535,1033 +529,488 @@ final class WallpaperSettingsStore: ObservableObject {
     }
 }
 
-// MARK: - Luxury Studio Dark Settings UI (3D Metal Edition)
+// MARK: - Settings
+private enum SettingsPage: String, CaseIterable, Identifiable {
+    case characters = "Personnages", audio = "Audio et basses", motion = "Mouvements"
+    case light = "Éclairage", presets = "Ambiances", system = "Système"
+    var id: String { rawValue }
+    var symbol: String {
+        switch self {
+        case .characters: return "person.2"
+        case .audio: return "waveform"
+        case .motion: return "eye"
+        case .light: return "sun.max"
+        case .presets: return "slider.horizontal.3"
+        case .system: return "gearshape"
+        }
+    }
+    var subtitle: String {
+        switch self {
+        case .characters: return "Choisis le casque et sa couleur pour chaque écran."
+        case .audio: return "Règle la visière, les ondes des écouteurs et les réactions aux drops."
+        case .motion: return "Ajuste le regard et le mouvement de la tête."
+        case .light: return "Règle la lumière du casque et le halo du fond d’écran."
+        case .presets: return "Applique une ambiance ou enregistre tes propres réglages."
+        case .system: return "Gère la fluidité, la batterie et les raccourcis du Mac."
+        }
+    }
+}
+
+private struct RenderStatus: View {
+    @ObservedObject var status: SettingsStatusStore
+    var body: some View {
+        Text(status.resourceStatusText.replacingOccurrences(of: "3D Metal actif • ", with: ""))
+            .font(.system(size: 11)).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct InputStatus: View {
+    @ObservedObject var status: SettingsStatusStore
+    var body: some View {
+        Text(status.audioStatusText).font(.callout).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var store: WallpaperSettingsStore
-
-    private var accentColor: Color {
-        if store.colorMode == "red" {
-            return Color(red: 1.0, green: 0.22, blue: 0.16)
-        }
-        if store.helmetModel == "poupou" || store.helmetModel == "pop" {
-            let fid: String
-            if store.allScreens, let first = store.connectedScreens.first {
-                fid = store.flavorForScreen(first.id)
-            } else {
-                fid = (store.helmetModel == "pop") ? store.popFlavor : store.poupouFlavor
+    var meterVisibility: (Bool) -> Void = { _ in }
+    private let accent = Color(red: 0.39, green: 0.77, blue: 1.0)
+    private let panel = Color(white: 0.145)
+    private let models = ["dj", "singer", "poupou", "pop"]
+    private static let names = ["dj":"DJ", "singer":"Chanteuse", "poupou":"Poupou", "pop":"Pop"]
+    // The four thumbnails are offline renders. No second SceneKit scene in Settings.
+    private static let portraits: [String: NSImage] = {
+        var images = [String: NSImage]()
+        for key in names.keys {
+            if let url = Bundle.main.url(forResource: key, withExtension: "png", subdirectory: "Portraits") {
+                images[key] = NSImage(contentsOf: url)
             }
-            let fl = SugarPopFlavor.find(fid, forModel: store.helmetModel)
-            return Color(red: fl.swatchRGB.0, green: fl.swatchRGB.1, blue: fl.swatchRGB.2)
         }
-        if store.helmetModel == "singer" {
-            return Color(red: 1.0, green: 0.18, blue: 0.58)
-        }
-        return Color(red: 0.16, green: 0.62, blue: 1.0)
+        return images
+    }()
+
+    private var screen: ScreenDescriptor? {
+        guard store.allScreens else { return nil }
+        return store.connectedScreens.first { $0.id == store.selection } ?? store.connectedScreens.first
     }
-    private let cardBg = Color.white.opacity(0.055)
-    private let cardBorder = Color.white.opacity(0.09)
+    private var model: String { screen.map { store.modelForScreen($0.id) } ?? store.helmetModel }
+    private var flavor: String {
+        screen.map { store.flavorForScreen($0.id) } ?? (model == "pop" ? store.popFlavor : store.poupouFlavor)
+    }
+    private func setting<T>(_ key: ReferenceWritableKeyPath<WallpaperSettingsStore,T>) -> Binding<T> {
+        Binding(get: { store[keyPath: key] }, set: { store[keyPath: key] = $0; store.notifyConfig() })
+    }
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.04, green: 0.05, blue: 0.08),
-                    Color(red: 0.015, green: 0.02, blue: 0.038)
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-            .ignoresSafeArea()
-
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 13) {
-                    headerSection
-                    helmetSelectorBar
-                    presetsBar
-                    audioCard
-                    motionCard
-                    opticsCard
-                    systemCard
-                    footerRow
+        HStack(spacing: 0) {
+            sidebar
+            Color.white.opacity(0.08).frame(width: 1)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(store.page.rawValue).font(.system(size: 25, weight: .semibold))
+                        Text(store.page.subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        store.paused.toggle()
+                        store.notifyConfig()
+                    } label: {
+                        Label(store.paused ? "Reprendre" : "Pause", systemImage: store.paused ? "play.fill" : "pause.fill")
+                            .font(.system(size: 12, weight: .medium)).padding(.horizontal, 4)
+                    }
+                    .controlSize(.large)
                 }
-                .padding(18)
+                .padding(.horizontal, 28).padding(.top, 37).padding(.bottom, 22)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        switch store.page {
+                        case .characters: characters
+                        case .audio: audio
+                        case .motion: motion
+                        case .light: lighting
+                        case .presets: presets
+                        case .system: system
+                        }
+                    }
+                    .padding(.horizontal, 28).padding(.bottom, 24)
+                    .frame(maxWidth: 850, alignment: .leading)
+                    .frame(maxWidth: .infinity)
+                }
+                .id(store.page)
             }
+            .background(Color(red: 0.087, green: 0.092, blue: 0.105))
         }
+        .frame(minWidth: 820, minHeight: 510)
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
-        .frame(width: 450, height: 765)
+        .tint(accent)
+        .onChange(of: store.page) { store.applied = "" }
+        .onChange(of: store.page == .audio && store.audioMode != .off && !store.paused, initial: true) {
+            meterVisibility(store.page == .audio && store.audioMode != .off && !store.paused)
+        }
+        .alert("Rétablir les réglages par défaut ?", isPresented: $store.confirmReset) {
+            Button("Annuler", role: .cancel) {}
+            Button("Rétablir", role: .destructive) { store.resetDefaults() }
+        } message: { Text("Les ambiances enregistrées seront conservées.") }
+        .alert("Supprimer cette ambiance ?", isPresented: Binding(get: { store.pendingDelete != nil }, set: { if !$0 { store.pendingDelete = nil } }), presenting: store.pendingDelete) { item in
+            Button("Annuler", role: .cancel) {}
+            Button("Supprimer", role: .destructive) { store.deleteCustomPreset(item.id) }
+        } message: { Text($0.name) }
     }
 
-    // MARK: - Header
-    private var headerSection: some View {
-        HStack(spacing: 12) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.black)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(accentColor.opacity(0.5), lineWidth: 1)
-                    )
-                    .frame(width: 42, height: 42)
-
-                Image(nsImage: makeCharacterMenuBarIcon(model: store.helmetModel, size: NSSize(width: 26, height: 26)))
-                    .resizable()
-                    .renderingMode(.template)
-                    .foregroundColor(accentColor)
-                    .frame(width: 25, height: 25)
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text("Helmet Wallpaper")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                    Text("3D METAL")
-                        .font(.system(size: 9, weight: .bold))
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Capsule().fill(accentColor.opacity(0.2)))
-                        .foregroundColor(accentColor)
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                Image(nsImage: NSApplication.shared.applicationIconImage).resizable().frame(width: 42, height: 42)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Helmet").font(.system(size: 17, weight: .bold))
+                    Text("Wallpaper").foregroundStyle(.secondary).font(.system(size: 13, weight: .medium))
                 }
-                SettingsStatusSubtitleView(
-                    status: store.statusStore,
-                    isOff: store.audioMode == .off,
-                    accentColor: accentColor
-                )
+            }
+            .padding(.top, 39).padding(.bottom, 24).padding(.leading, 5)
+            ForEach(SettingsPage.allCases) { item in
+                if item == .system { Divider().padding(.vertical, 9) }
+                Button { store.page = item } label: {
+                    HStack(spacing: 11) {
+                        Image(systemName: item.symbol).frame(width: 19).font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(store.page == item ? accent : Color.white.opacity(0.62))
+                        Text(item.rawValue).font(.system(size: 13, weight: store.page == item ? .semibold : .regular))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12).frame(height: 37)
+                    .background(RoundedRectangle(cornerRadius: 9).fill(store.page == item ? accent.opacity(0.16) : .clear))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(store.page == item ? .isSelected : [])
+            }
+            Spacer(minLength: 12)
+            Divider()
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Rendu Metal", systemImage: "cube").font(.system(size: 12, weight: .medium))
+                RenderStatus(status: store.statusStore)
+            }.padding(.horizontal, 10).padding(.top, 12).padding(.bottom, 22)
+        }
+        .padding(.horizontal, 13).frame(width: 201)
+        .background(Color(red: 0.115, green: 0.126, blue: 0.147))
+    }
+
+    private func group<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.system(size: 14, weight: .semibold))
+            VStack(alignment: .leading, spacing: 13) { content() }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 17).padding(.vertical, 15)
+                .background(panel, in: RoundedRectangle(cornerRadius: 13))
+                .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.07)))
+        }
+    }
+
+    private func row<Content: View>(_ label: String, detail: String? = nil, @ViewBuilder _ control: () -> Content) -> some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(label).font(.system(size: 13, weight: .medium))
+                if let detail { Text(detail).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
             }
             Spacer(minLength: 0)
+            control()
         }
-        .frame(height: 44)
-        .padding(.bottom, 2)
     }
 
-    // MARK: - Top Quick Selector: Single Character OR Per-Screen Characters (when 2+ monitors are connected!)
-    private var helmetSelectorBar: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if store.allScreens && store.connectedScreens.count > 1 {
-                HStack(spacing: 6) {
-                    Image(systemName: "display.2")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(accentColor)
-                    Text("PERSONNAGES PAR ÉCRAN")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .tracking(0.8)
-                        .foregroundColor(.white.opacity(0.56))
-                    Spacer()
-                    Text("\(store.connectedScreens.count) écrans")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(accentColor.opacity(0.85))
-                }
+    private func toggle(_ name: String, _ key: ReferenceWritableKeyPath<WallpaperSettingsStore,Bool>, _ hint: String? = nil) -> some View {
+        row(name, detail: hint) {
+            Toggle(name, isOn: setting(key)).labelsHidden().toggleStyle(.switch).controlSize(.small)
+        }
+    }
 
-                ForEach(store.connectedScreens) { scr in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            Text("Écran \(scr.index)")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundColor(.white.opacity(0.90))
-                            Text("• \(scr.name)")
-                                .font(.system(size: 11))
-                                .foregroundColor(.white.opacity(0.48))
-                                .lineLimit(1)
-                            Spacer()
-                            Text(scr.resolution)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundColor(.white.opacity(0.35))
-                        }
+    private func slider(_ label: String, _ key: ReferenceWritableKeyPath<WallpaperSettingsStore,Double>, _ range: ClosedRange<Double>) -> some View {
+        HStack(spacing: 14) {
+            Text(label).frame(width: 165, alignment: .leading)
+            Slider(value: setting(key), in: range).accessibilityLabel(label)
+            Text("\(Int((store[keyPath: key] * 100).rounded())) %")
+                .monospacedDigit().foregroundStyle(accent).frame(width: 53, alignment: .trailing)
+        }
+    }
 
-                        Picker("", selection: Binding(
-                            get: { store.modelForScreen(scr.id) },
-                            set: { store.setModel($0, forScreen: scr.id) }
-                        )) {
-                            Text("DJ").tag("dj")
-                            Text("Chanteuse").tag("singer")
-                            Text("Poupou").tag("poupou")
-                            Text("Pop").tag("pop")
-                        }
-                        .pickerStyle(.segmented)
+    private func segments(_ title: String, _ binding: Binding<String>, _ items: [(String,String)]) -> some View {
+        Picker(title, selection: binding) {
+            ForEach(items, id: \.0) { item in Text(item.1).tag(item.0) }
+        }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: 332)
+    }
 
-                        let scrModel = store.modelForScreen(scr.id)
-                        if scrModel == "poupou" || scrModel == "pop" {
-                            flavorSwatchRow(
-                                selectedID: store.flavorForScreen(scr.id),
-                                model: scrModel,
-                                onSelect: { store.setFlavor($0, forScreen: scr.id) }
-                            )
-                        }
-                    }
-                    if scr.id != store.connectedScreens.last?.id {
-                        Divider().background(Color.white.opacity(0.08))
+    private var screenControl: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "display").foregroundStyle(accent)
+            if let screen {
+                Picker("Écran", selection: Binding(get: { screen.id }, set: { store.selection = $0 })) {
+                    ForEach(store.connectedScreens) { scr in
+                        Text("\(scr.index) · \(scr.name)").tag(scr.id)
                     }
                 }
+                .labelsHidden().frame(maxWidth: 240, alignment: .leading)
+                .disabled(store.connectedScreens.count < 2)
+                Text(screen.resolution).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        HStack(spacing: 6) {
-                            Image(systemName: "person.2.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(accentColor)
-                            Text("Personnage")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(.white.opacity(0.88))
-                        }
-                        Spacer()
-                        Picker("", selection: $store.helmetModel) {
-                            Text("DJ").tag("dj")
-                            Text("Chanteuse").tag("singer")
-                            Text("Poupou").tag("poupou")
-                            Text("Pop").tag("pop")
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 285)
-                        .onChange(of: store.helmetModel) {
-                            if !store.hasAnyPopActive && store.eqStyle == "temples" {
-                                store.eqStyle = "horizon"
-                            }
-                            store.notifyConfig()
-                        }
-                    }
+                Text("Écran principal").fontWeight(.medium)
+            }
+            Spacer(minLength: 4)
+            Toggle("Tous les écrans", isOn: setting(\.allScreens)).toggleStyle(.switch).controlSize(.small)
+        }
+    }
 
-                    if store.helmetModel == "poupou" || store.helmetModel == "pop" {
-                        flavorSwatchRow(
-                            selectedID: store.helmetModel == "pop" ? store.popFlavor : store.poupouFlavor,
-                            model: store.helmetModel,
-                            onSelect: { store.setSingleFlavor($0) }
-                        )
+    private func choose(_ id: String) {
+        if let screen { store.setModel(id, forScreen: screen.id) }
+        else {
+            store.helmetModel = id
+            if id != "pop" && store.eqStyle == "temples" { store.eqStyle = "horizon" }
+            store.notifyConfig()
+        }
+    }
+
+    @ViewBuilder private var characters: some View {
+        screenControl
+        HStack(spacing: 12) {
+            ForEach(models, id: \.self) { id in
+                let selected = id == model
+                Button { choose(id) } label: {
+                    VStack(spacing: 0) {
+                        if let img = Self.portraits[id] {
+                            Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
+                        }
+                        HStack {
+                            Text(Self.names[id] ?? id).font(.system(size: 13, weight: .semibold))
+                            Spacer(minLength: 1)
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 15)).foregroundStyle(selected ? accent : Color.white.opacity(0.28))
+                        }
+                        .padding(.horizontal, 12).frame(height: 40)
                     }
+                    .background(selected ? accent.opacity(0.15) : panel)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(selected ? accent : Color.white.opacity(0.09), lineWidth: selected ? 2 : 1))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        if model == "poupou" || model == "pop" {
+            group("Saveur de \(Self.names[model] ?? model)") {
+                HStack(spacing: 12) {
+                    swatches(id: flavor) { value in
+                        if let screen { store.setFlavor(value, forScreen: screen.id) }
+                        else { store.setSingleFlavor(value) }
+                    }
+                    Spacer(minLength: 2)
+                    Text(SugarPopFlavor.find(flavor, forModel: model).name).fontWeight(.medium)
+                }
+                Divider()
+                row("Changer de saveur") {
+                    segments("Rotation", setting(\.flavorRotationMode), [("off","Jamais"),("unlock","Au déverrouillage"),("hourly","Toutes les heures")])
                 }
             }
         }
-        .padding(.horizontal, 13)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(cardBg)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(accentColor.opacity(0.28), lineWidth: 1)
-                )
-        )
+        group("Affichage") {
+            slider("Taille du casque", \.helmetScale, 0.60...1.05)
+            if store.allScreens && store.connectedScreens.count > 1 {
+                Divider()
+                toggle("Mode Duo", \.duoMode, "Les personnages échangent des regards entre écrans.")
+            }
+        }
     }
 
-    private func flavorSwatchRow(selectedID: String, model: String, onSelect: @escaping (String) -> Void) -> some View {
-        let active = SugarPopFlavor.find(selectedID, forModel: model)
-        return VStack(alignment: .leading, spacing: 5) {
-            HStack {
-                Text("Saveur Sugar Pop")
-                    .font(.system(size: 10.5))
-                    .foregroundColor(.white.opacity(0.50))
-                Spacer()
-                Text(active.name)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(Color(red: active.swatchRGB.0, green: active.swatchRGB.1, blue: active.swatchRGB.2))
-            }
-            HStack(spacing: 7) {
-                ForEach(SugarPopFlavor.all) { fl in
-                    let isSel = (fl.id == active.id)
-                    let col = Color(red: fl.swatchRGB.0, green: fl.swatchRGB.1, blue: fl.swatchRGB.2)
-                    Button(action: { onSelect(fl.id) }) {
-                        ZStack {
-                            Circle()
-                                .fill(
-                                    RadialGradient(
-                                        colors: [Color.white.opacity(0.65), col, col.opacity(0.75)],
-                                        center: .topLeading,
-                                        startRadius: 1,
-                                        endRadius: 13
-                                    )
-                                )
-                                .frame(width: 19, height: 19)
-                                .shadow(color: isSel ? col.opacity(0.85) : .clear, radius: 5)
-                            if isSel {
-                                Circle()
-                                    .stroke(Color.white, lineWidth: 2)
-                                    .frame(width: 24, height: 24)
-                            } else {
-                                Circle()
-                                    .stroke(Color.white.opacity(0.18), lineWidth: 0.8)
-                                    .frame(width: 19, height: 19)
-                            }
-                        }
-                        .frame(width: 26, height: 26)
+    private func swatches(id: String, action: @escaping (String) -> Void) -> some View {
+        HStack(spacing: 10) {
+            ForEach(SugarPopFlavor.all) { fl in
+                let color = Color(red: fl.swatchRGB.0, green: fl.swatchRGB.1, blue: fl.swatchRGB.2)
+                Button { action(fl.id) } label: {
+                    Circle().fill(color.gradient).frame(width: 22, height: 22).padding(3)
+                        .overlay(Circle().strokeBorder(fl.id == id ? .white : .clear, lineWidth: 1.5))
                         .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .help(fl.name)
+                }.buttonStyle(.plain).help(fl.name).accessibilityLabel(fl.name)
+                    .accessibilityAddTraits(fl.id == id ? .isSelected : [])
+            }
+        }
+    }
+
+    private var equalizer: some View {
+        let binding = Binding<String>(
+            get: { screen.map { store.eqStyleForScreen($0.id) } ?? (model != "pop" && store.eqStyle == "temples" ? "horizon" : store.eqStyle) },
+            set: { value in
+                if let screen { store.setEqStyle(value, forScreen: screen.id) }
+                else { store.eqStyle = value; store.notifyConfig() }
+            })
+        return segments("Égaliseur", binding, model == "pop"
+                        ? [("horizon","Arcs"),("sculpted","Aurore"),("temples","Tempes")]
+                        : [("horizon",model == "singer" ? "Pulsation" : "Horizon"),("sculpted", model == "singer" ? "Ondes" : "Sculpté")])
+    }
+
+    @ViewBuilder private var audio: some View {
+        group("Entrée audio") {
+            row("Source") {
+                Picker("Source", selection: Binding(get: { store.audioMode }, set: { store.audioMode = $0; store.notifyAudioMode() })) {
+                    Text("Système").tag(AudioSourceMode.systemAudio)
+                    Text("Micro").tag(AudioSourceMode.microphone)
+                    Text("Désactivée").tag(AudioSourceMode.off)
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 332)
+            }
+            if store.audioMode != .off {
+                InputStatus(status: store.statusStore)
+                LiveAudioMeterView(meter: store.meterStore, accentColor: accent)
+            }
+            slider("Sensibilité visuelle", \.audioSensitivity, 0.10...2)
+        }
+        group("Visière et écouteurs") {
+            screenControl
+            row("Égaliseur · \(Self.names[model] ?? model)") { equalizer }
+            Divider()
+            slider("Intensité des ondes", \.shockwaveIntensity, 0...1.5)
+            slider("Diffusion des ondes", \.shockwaveSoftness, 0...1)
+            row("Des contours nets aux ondes diffuses") {
+                Button("Tester l’onde") { store.onTriggerTestShockwave?() }
+            }
+        }
+        group("Drops") {
+            toggle("Cœurs et chevrons", \.dropExpressions)
+            row("Texte « DROP THE BASS »", detail: "Sur les drops majeurs") {
+                Button("Tester") { store.onTriggerSpecialExpression?() }
+                Toggle("Texte automatique", isOn: setting(\.dropTextEnabled)).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+        }
+    }
+
+    @ViewBuilder private var motion: some View {
+        group("Regard") {
+            row("Comportement") {
+                segments("Regard", setting(\.gazeMode), [("living","Vivant"),("auto","Autonome"),("fixed","Fixe")])
+            }
+            Text(store.gazeMode == "living" ? "Le casque suit le pointeur. Après huit secondes sans son ni mouvement, les grands gestes se mettent en pause." :
+                    store.gazeMode == "auto" ? "Les personnages regardent autour d’eux sans suivre le pointeur." : "Le regard reste centré.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            slider("Amplitude des yeux", \.gazeAmplitude, 0...2)
+            slider("Rotation de la tête", \.headMotion, 0...1.5)
+            toggle("Clins d’œil spontanés", \.livingExpressions)
+        }
+        group("Essayer une animation") {
+            HStack(spacing: 10) {
+                Button("Démarrage") { store.onTriggerBoot?() }
+                Button("Clignement") { store.onTriggerBlink?() }
+                Button("Clin d’œil") { store.onTriggerWink?() }
+                Button("Concentration") { store.onTriggerFocus?() }
+                Button("Drop") { store.onTriggerSpecialExpression?() }
+            }.controlSize(.large)
+        }
+    }
+
+    @ViewBuilder private var lighting: some View {
+        group("Casque") {
+            row("Couleur des LED") {
+                segments("Couleur", setting(\.colorMode), [("blue","Du personnage"),("red","Rouge Sanction")])
+            }
+            Divider()
+            slider("Luminosité des LED", \.ledBrightness, 0.25...1.5)
+            slider("Éclat HDR", \.bloomStrength, 0.4...1.5)
+            slider("Lumière du sommet", \.crownLight, 0...1)
+        }
+        group("Arrière-plan") {
+            slider("Halo du studio", \.ambientHaloIntensity, 0...1)
+            if store.ambientHaloIntensity > 0.005 {
+                row("Couleur du halo") {
+                    Picker("Teinte", selection: setting(\.ambientHaloColor)) {
+                        Text("Du personnage").tag("auto")
+                        Text("Blanc studio").tag("white")
+                        ForEach(SugarPopFlavor.all) { fl in Text(fl.name).tag(fl.id) }
+                    }.labelsHidden().frame(width: 185)
+                }
+                swatches(id: store.ambientHaloColor) { store.ambientHaloColor = $0; store.notifyConfig() }
+            } else {
+                Text("Le fond noir limite le rendu à la zone du casque.").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        group("Le soir") {
+            toggle("Mode nuit", \.autoNightMode, "Réduire la luminosité de 21 h 30 à 7 h.")
+        }
+    }
+
+    private func preset(_ id: String, _ name: String, _ symbol: String, _ tint: Color, _ hint: String) -> some View {
+        Button {
+            store.applyPreset(id)
+            store.applied = name
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: symbol).font(.system(size: 20)).foregroundStyle(tint)
+                    .frame(width: 42, height: 42).background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(name).font(.headline)
+                    Text(hint).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-            }
-        }
-        .padding(.top, 3)
+                Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
+            }.padding(15).background(panel, in: RoundedRectangle(cornerRadius: 12)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
-    // MARK: - 1-Click Luxury Ambiance Presets + User Custom Presets
-    private var presetsBar: some View {
-        VStack(spacing: 7) {
-            HStack(spacing: 7) {
-                presetPill("Studio", icon: "sparkles") { store.applyPreset("studio") }
-                presetPill("Concert", icon: "music.note") { store.applyPreset("concert") }
-                presetPill("Duo Pop", icon: "display.2") { store.applyPreset("duo") }
-                presetPill("Sanction", icon: "flame.fill") { store.applyPreset("sanction") }
-            }
-
-            HStack(spacing: 6) {
-                if !store.customPresets.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(store.customPresets) { preset in
-                                HStack(spacing: 4) {
-                                    Button(action: { store.applyCustomPreset(preset) }) {
-                                        Text(preset.name)
-                                            .font(.system(size: 10.5, weight: .medium))
-                                            .foregroundColor(.white.opacity(0.88))
-                                    }
-                                    .buttonStyle(.plain)
-                                    Button(action: { store.deleteCustomPreset(preset.id) }) {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 8, weight: .bold))
-                                            .foregroundColor(.white.opacity(0.45))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("Supprimer ce preset")
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(
-                                    Capsule()
-                                        .fill(accentColor.opacity(0.14))
-                                        .overlay(Capsule().stroke(accentColor.opacity(0.32), lineWidth: 1))
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    Text("Tes presets enregistrés")
-                        .font(.system(size: 10.5))
-                        .foregroundColor(.white.opacity(0.38))
-                    Spacer()
-                }
-
-                if store.isAddingPreset {
-                    TextField("Nom du preset…", text: $store.newPresetName)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.system(size: 11))
-                        .frame(width: 120)
-                        .onSubmit {
-                            store.saveCurrentAsCustomPreset(name: store.newPresetName)
-                            store.newPresetName = ""
-                            store.isAddingPreset = false
-                        }
-                    Button("OK") {
-                        store.saveCurrentAsCustomPreset(name: store.newPresetName)
-                        store.newPresetName = ""
-                        store.isAddingPreset = false
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .tint(accentColor)
-                } else {
-                    Button(action: { store.isAddingPreset = true }) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "plus")
-                                .font(.system(size: 9.5, weight: .bold))
-                            Text("Sauver")
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .foregroundColor(accentColor)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(
-                            Capsule()
-                                .fill(Color.white.opacity(0.06))
-                                .overlay(Capsule().stroke(accentColor.opacity(0.35), lineWidth: 1))
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-        }
+    private func savePreset() {
+        store.saveCurrentAsCustomPreset(name: store.newPresetName)
+        store.newPresetName = ""
     }
 
-    private func presetPill(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(accentColor)
-                Text(title)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.88))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(cardBg)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(cardBorder, lineWidth: 1)
-                    )
-            )
+    @ViewBuilder private var presets: some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+            preset("studio","Studio","camera.aperture",accent,"Lumière douce et ondes nettes")
+            preset("concert","Concert","waveform",.purple,"Éclat vif et basses diffuses")
+            preset("duo","Duo Pop","display.2",.pink,"Poupou et Pop sur deux écrans")
+            preset("sanction","Sanction","flame",.orange,"Rouge intense et ondes nettes")
         }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Card 1: Audio & Equalizer
-    private var audioCard: some View {
-        sectionCard(title: "AUDIO & EQUALIZER", icon: "waveform") {
-            VStack(spacing: 11) {
-                HStack {
-                    Text("Source")
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.75))
-                    Spacer()
-                    Picker("", selection: $store.audioMode) {
-                        Text("Système").tag(AudioSourceMode.systemAudio)
-                        Text("Micro").tag(AudioSourceMode.microphone)
-                        Text("Off").tag(AudioSourceMode.off)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 225)
-                    .onChange(of: store.audioMode) { store.notifyAudioMode() }
-                }
-
-                if store.allScreens && store.connectedScreens.count > 1 {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("Style EQ par écran")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.white.opacity(0.58))
-                        ForEach(store.connectedScreens) { scr in
-                            let scrModel = store.modelForScreen(scr.id)
-                            let modelLabel = scrModel == "pop" ? "Pop" : (scrModel == "poupou" ? "Poupou" : (scrModel == "singer" ? "Chanteuse" : "DJ"))
-                            HStack {
-                                Text("Écran \(scr.index) · \(modelLabel)")
-                                    .font(.system(size: 11.5))
-                                    .foregroundColor(.white.opacity(0.78))
-                                    .lineLimit(1)
-                                Spacer()
-                                if scrModel == "pop" {
-                                    Picker("", selection: Binding(
-                                        get: { store.eqStyleForScreen(scr.id) },
-                                        set: { store.setEqStyle($0, forScreen: scr.id) }
-                                    )) {
-                                        Text("Arcs").tag("horizon")
-                                        Text("Aurore").tag("sculpted")
-                                        Text("Tempes").tag("temples")
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .frame(width: 225)
-                                } else {
-                                    Picker("", selection: Binding(
-                                        get: { store.eqStyleForScreen(scr.id) },
-                                        set: { store.setEqStyle($0, forScreen: scr.id) }
-                                    )) {
-                                        Text(scrModel == "singer" ? "Pulsation" : "Horizon").tag("horizon")
-                                        Text(scrModel == "singer" ? "Ondes" : "Sculpté").tag("sculpted")
-                                    }
-                                    .pickerStyle(.segmented)
-                                    .frame(width: 225)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    HStack {
-                        Text("Style EQ")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.75))
-                        Spacer()
-                        if store.helmetModel == "pop" {
-                            Picker("", selection: $store.eqStyle) {
-                                Text("Arcs").tag("horizon")
-                                Text("Aurore").tag("sculpted")
-                                Text("Tempes").tag("temples")
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 225)
-                            .onChange(of: store.eqStyle) { store.notifyConfig() }
-                        } else {
-                            Picker("", selection: $store.eqStyle) {
-                                Text(store.helmetModel == "singer" ? "Pulsation" : "Horizon").tag("horizon")
-                                Text(store.helmetModel == "singer" ? "Ondes" : "Sculpté").tag("sculpted")
-                            }
-                            .pickerStyle(.segmented)
-                            .frame(width: 225)
-                            .onChange(of: store.eqStyle) { store.notifyConfig() }
-                        }
-                    }
-                }
-
-                sliderRow(
-                    label: "Sensibilité audio",
-                    value: $store.audioSensitivity,
-                    range: 0.10...2.00,
-                    format: { "\(Int(round($0 * 100)))%" }
-                )
-
-                Divider().background(Color.white.opacity(0.08))
-
-                sliderRow(
-                    label: "Intensité des ondes (oreilles)",
-                    value: $store.shockwaveIntensity,
-                    range: 0.00...1.50,
-                    format: { $0 < 0.01 ? "Off" : "\(Int(round($0 * 100)))%" }
-                )
-
-                VStack(spacing: 4) {
-                    HStack {
-                        Text("Texture des ondes")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.78))
-                        Spacer()
-                        Text(store.shockwaveSoftness < 0.15 ? "Net (\(Int(round(store.shockwaveSoftness * 100)))%)"
-                             : store.shockwaveSoftness > 0.85 ? "Voluptueux (\(Int(round(store.shockwaveSoftness * 100)))%)"
-                             : "Diffus (\(Int(round(store.shockwaveSoftness * 100)))%)")
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .foregroundColor(accentColor)
-                    }
-                    Slider(value: $store.shockwaveSoftness, in: 0.0...1.0)
-                        .tint(accentColor)
-                        .onChange(of: store.shockwaveSoftness) { store.notifyConfig() }
-                    HStack {
-                        Text("Net / Laser")
-                            .font(.system(size: 9.5))
-                            .foregroundColor(.white.opacity(0.38))
-                        Spacer()
-                        Button(action: { store.onTriggerTestShockwave?() }) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "waveform.circle")
-                                    .font(.system(size: 10))
-                                Text("Tester l’onde")
-                                    .font(.system(size: 10, weight: .medium))
-                            }
-                            .foregroundColor(accentColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2.5)
-                            .background(Capsule().fill(accentColor.opacity(0.14)))
-                        }
-                        .buttonStyle(.plain)
-                        Spacer()
-                        Text("Diffus / Voluptueux")
-                            .font(.system(size: 9.5))
-                            .foregroundColor(.white.opacity(0.38))
-                    }
-                }
-
-                LiveAudioMeterView(meter: store.meterStore, accentColor: accentColor)
-            }
+        if !store.applied.isEmpty {
+            Label("Ambiance appliquée · \(store.applied)", systemImage: "checkmark.circle.fill").foregroundStyle(accent)
         }
-    }
-
-    // MARK: - Card 2: Regard & Mouvement 3D du Casque
-    private var motionCard: some View {
-        sectionCard(title: "MOUVEMENT 3D & REGARD", icon: "cube.transparent") {
-            VStack(spacing: 11) {
-                HStack {
-                    Text("Comportement")
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.75))
-                    Spacer()
-                    Picker("", selection: $store.gazeMode) {
-                        Text("Vivant").tag("living")
-                        Text("Autonome").tag("auto")
-                        Text("Fixe").tag("fixed")
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 225)
-                    .onChange(of: store.gazeMode) { store.notifyConfig() }
-                }
-
-                sliderRow(
-                    label: "Amplitude des yeux",
-                    value: $store.gazeAmplitude,
-                    range: 0.0...2.00,
-                    format: { "\(Int(round($0 * 100)))%" }
-                )
-
-                sliderRow(
-                    label: "Mouvement 3D du casque",
-                    value: $store.headMotion,
-                    range: 0.0...1.50,
-                    format: { "\(Int(round($0 * 100)))%" }
-                )
-
-                HStack(spacing: 7) {
-                    actionButton("⚡ Boot") { store.onTriggerBoot?() }
-                    actionButton("👁 Cligner") { store.onTriggerBlink?() }
-                    actionButton("😉 Clin d’œil") { store.onTriggerWink?() }
-                    actionButton("🔥 Drop") { store.onTriggerSpecialExpression?() }
-                }
-                .padding(.top, 2)
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: $store.livingExpressions) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Clins d’œil naturels")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("Clins d’œil rares et organiques au repos")
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.livingExpressions) { store.notifyConfig() }
-
-                Toggle(isOn: $store.dropExpressions) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Réactions « Drop » (♥ / > <)")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("Affiche des cœurs ou chevrons LED sur les gros drops musicaux")
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.dropExpressions) { store.notifyConfig() }
-
-                Toggle(isOn: $store.dropTextEnabled) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Texte « DROP THE BASS » (drops majeurs)")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("Écrit séquentiellement DROP → THE → BASS en rythme avec les basses")
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.dropTextEnabled) { store.notifyConfig() }
-
-                if store.connectedScreens.count > 1 {
-                    Toggle(isOn: $store.duoMode) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Mode Duo complice (multi-écrans)")
-                                .font(.system(size: 12))
-                                .foregroundColor(.white.opacity(0.88))
-                            Text("Les personnages échangent parfois un regard et un clin d’œil entre écrans")
-                                .font(.system(size: 10))
-                                .foregroundColor(.white.opacity(0.45))
-                        }
-                    }
-                    .toggleStyle(.switch)
-                    .tint(accentColor)
-                    .onChange(of: store.duoMode) { store.notifyConfig() }
-                }
-            }
-        }
-    }
-
-    // MARK: - Card 3: Optique & Couleur
-    private var opticsCard: some View {
-        sectionCard(title: "OPTIQUE & COULEUR", icon: "sparkles") {
-            VStack(spacing: 11) {
-                HStack {
-                    Text("Mode LED")
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.75))
-                    Spacer()
-                    Picker("", selection: $store.colorMode) {
-                        Text((store.helmetModel == "singer" || store.helmetModel == "pop") ? "Rose Signal" : "Bleu Signal").tag("blue")
-                        Text("Rouge Sanction").tag("red")
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 225)
-                    .onChange(of: store.colorMode) { store.notifyConfig() }
-                }
-
-                sliderRow(
-                    label: "Cadrage du casque",
-                    value: $store.helmetScale,
-                    range: 0.60...1.05,
-                    format: { "\(Int(round($0 * 100)))%" }
-                )
-
-                sliderRow(
-                    label: "Luminosité des LEDs",
-                    value: $store.ledBrightness,
-                    range: 0.25...1.50,
-                    format: { "\(Int(round($0 * 100)))%" }
-                )
-
-                sliderRow(
-                    label: "Intensité optique (Bloom HDR)",
-                    value: $store.bloomStrength,
-                    range: 0.40...1.50,
-                    format: { "\(Int(round($0 * 100)))%" }
-                )
-
-                sliderRow(
-                    label: "Lumière sommet du casque",
-                    value: $store.crownLight,
-                    range: 0.00...1.00,
-                    format: { "\(Int(round($0 * 100)))%" }
-                )
-
-                Divider().background(Color.white.opacity(0.08))
-
-                sliderRow(
-                    label: "Halo studio arrière-plan",
-                    value: $store.ambientHaloIntensity,
-                    range: 0.00...1.00,
-                    format: { $0 < 0.01 ? "Noir pur" : "\(Int(round($0 * 100)))%" }
-                )
-
-                if store.ambientHaloIntensity > 0.005 {
-                    haloColorPickerRow
-                }
-            }
-        }
-    }
-
-    private var haloColorPickerRow: some View {
-        let activeLabel: String = {
-            if store.ambientHaloColor == "auto" { return "Auto (personnage)" }
-            if store.ambientHaloColor == "white" { return "Blanc Studio" }
-            return SugarPopFlavor.all.first(where: { $0.id == store.ambientHaloColor })?.name ?? "Auto"
-        }()
-        return VStack(alignment: .leading, spacing: 6) {
+        group("Mes ambiances") {
             HStack {
-                Text("Couleur du halo")
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.55))
-                Spacer()
-                Text(activeLabel)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(accentColor)
-            }
-            HStack(spacing: 5) {
-                Button(action: {
-                    store.ambientHaloColor = "auto"
-                    store.notifyConfig()
-                }) {
-                    Text("Auto")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundColor(store.ambientHaloColor == "auto" ? .black : .white.opacity(0.78))
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3.5)
-                        .background(
-                            Capsule().fill(store.ambientHaloColor == "auto" ? Color.white : Color.white.opacity(0.10))
-                        )
+                TextField("Nom de l’ambiance", text: $store.newPresetName).textFieldStyle(.roundedBorder).onSubmit(savePreset)
+                Button("Enregistrer les réglages actuels", action: savePreset)
+            }.controlSize(.large)
+            ForEach(store.customPresets) { item in
+                Divider()
+                row(item.name) {
+                    Button("Appliquer") { store.applyCustomPreset(item); store.applied = item.name }
+                    Button { store.pendingDelete = item } label: { Image(systemName: "trash") }.help("Supprimer cette ambiance")
                 }
-                .buttonStyle(.plain)
-
-                Button(action: {
-                    store.ambientHaloColor = "white"
-                    store.notifyConfig()
-                }) {
-                    ZStack {
-                        Circle().fill(Color(white: 0.88)).frame(width: 16, height: 16)
-                        if store.ambientHaloColor == "white" {
-                            Circle().stroke(Color.white, lineWidth: 2).frame(width: 21, height: 21)
-                        }
-                    }
-                    .frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
-                .help("Blanc Studio")
-
-                ForEach(SugarPopFlavor.all) { fl in
-                    let isSel = (store.ambientHaloColor == fl.id)
-                    let col = Color(red: fl.swatchRGB.0, green: fl.swatchRGB.1, blue: fl.swatchRGB.2)
-                    Button(action: {
-                        store.ambientHaloColor = fl.id
-                        store.notifyConfig()
-                    }) {
-                        ZStack {
-                            Circle().fill(col).frame(width: 16, height: 16)
-                                .shadow(color: isSel ? col.opacity(0.85) : .clear, radius: 4)
-                            if isSel {
-                                Circle().stroke(Color.white, lineWidth: 2).frame(width: 21, height: 21)
-                            }
-                        }
-                        .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .help(fl.name)
-                }
-                Spacer(minLength: 0)
             }
         }
-        .padding(.top, 2)
     }
 
-    // MARK: - Card 4: Système & Économie de ressources
-    private var systemCard: some View {
-        sectionCard(title: "SYSTÈME & ÉCO RESSOURCES", icon: "leaf") {
-            VStack(spacing: 9) {
+    @ViewBuilder private var system: some View {
+        group("Performances") {
+            row("Cadence en mouvement") {
+                Picker("Cadence", selection: setting(\.preferredFPS)) {
+                    Text("30 i/s").tag(30)
+                    Text("60 i/s").tag(60)
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 200)
+            }
+            toggle("Pause automatique", \.autoPauseBackground, "Suspendre le rendu sur les écrans où le casque est masqué.")
+            toggle("Économie d’énergie", \.autoBatteryEco, "Limiter la cadence et la résolution sur batterie ou en mode économie.")
+        }
+        group("Batterie") {
+            toggle("Alerte à 20 % et animation de charge", \.batteryReactions)
+            if store.batteryReactions {
                 HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Cadence VSync (en mouvement)")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("30 fps divise la conso GPU par 2 (0 % au repos dans les 2 modes)")
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
+                    segments("Animation de charge", setting(\.chargeAnimStyle), [("eyes","Yeux verts"),("theme","Thème complet")])
                     Spacer()
-                    Picker("", selection: $store.preferredFPS) {
-                        Text("Éco 30 fps").tag(30)
-                        Text("Fluide 60 fps").tag(60)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 185)
-                    .onChange(of: store.preferredFPS) { store.notifyConfig() }
+                    Button("Tester la charge") { store.onTriggerTestCharge?() }
                 }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: $store.autoBatteryEco) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Mode Éco Batterie automatique")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("Passe automatiquement à 30 fps & MSAA 2× sur batterie ou Mode Éco")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.autoBatteryEco) { store.notifyConfig() }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: $store.batteryReactions) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Réactions batterie (≤ 20 % & charge)")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("Rouge Sanction sous 20 % • animation verte de remplissage au branchement")
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.batteryReactions) { store.notifyConfig() }
-
-                if store.batteryReactions {
-                    HStack(spacing: 8) {
-                        Picker("", selection: $store.chargeAnimStyle) {
-                            Text("Yeux verts").tag("eyes")
-                            Text("Tout le thème").tag("theme")
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 215)
-                        .onChange(of: store.chargeAnimStyle) { store.notifyConfig() }
-
-                        Spacer()
-
-                        Button(action: { store.onTriggerTestCharge?() }) {
-                            HStack(spacing: 4) {
-                                Image(systemName: "bolt.fill")
-                                    .font(.system(size: 9.5, weight: .bold))
-                                Text("Tester charge")
-                                    .font(.system(size: 10.5, weight: .medium))
-                            }
-                            .foregroundColor(Color(red: 0.15, green: 0.96, blue: 0.50))
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(
-                                Capsule()
-                                    .fill(Color(red: 0.06, green: 0.96, blue: 0.44).opacity(0.14))
-                                    .overlay(Capsule().stroke(Color(red: 0.06, green: 0.96, blue: 0.44).opacity(0.40), lineWidth: 1))
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: $store.autoNightMode) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Mode Nuit automatique (21h30 – 7h)")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("Adoucit automatiquement les LEDs et le bloom le soir")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.autoNightMode) { store.notifyConfig() }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                HStack {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Saveur surprise auto")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("Change la saveur Poupou / Pop automatiquement")
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                    Spacer()
-                    Picker("", selection: $store.flavorRotationMode) {
-                        Text("Off").tag("off")
-                        Text("Déverrouil.").tag("unlock")
-                        Text("1 h").tag("hourly")
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 195)
-                    .onChange(of: store.flavorRotationMode) { store.notifyConfig() }
-                }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: $store.globalHotkeysEnabled) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Raccourcis clavier globaux")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("⌥⌘P Pause • ⌥⌘C Saveur suivante • ⌥⌘R Rouge Sanction")
-                            .font(.system(size: 10))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.globalHotkeysEnabled) { store.notifyConfig() }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: $store.autoPauseBackground) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Pause auto quand une fenêtre masque le bureau")
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.88))
-                        Text("Coupe le rendu GPU (0 %) dès que tes apps recouvrent l’écran")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(.white.opacity(0.45))
-                    }
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.autoPauseBackground) { store.notifyConfig() }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: $store.allScreens) {
-                    Text("Afficher sur tous les écrans")
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.88))
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.allScreens) { store.notifyConfig() }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: $store.launchAtLogin) {
-                    Text("Lancer au démarrage du Mac")
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.88))
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
-                .onChange(of: store.launchAtLogin) { store.notifyLaunchAtLogin() }
-
-                Divider().background(Color.white.opacity(0.08))
-
-                Toggle(isOn: Binding(
-                    get: { !store.paused },
-                    set: { active in
-                        store.paused = !active
-                        store.notifyConfig()
-                    }
-                )) {
-                    Text("Animation active")
-                        .font(.system(size: 12))
-                        .foregroundColor(.white.opacity(0.88))
-                }
-                .toggleStyle(.switch)
-                .tint(accentColor)
             }
         }
-    }
-
-    private var footerRow: some View {
-        HStack {
-            Button(action: { store.resetDefaults() }) {
-                Text("Réinitialiser par défaut")
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.white.opacity(0.55))
+        group("macOS") {
+            row("Ouvrir à la connexion") {
+                Toggle("Ouverture à la connexion", isOn: Binding(get: { store.launchAtLogin }, set: { store.launchAtLogin = $0; store.notifyLaunchAtLogin() }))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
             }
-            .buttonStyle(.plain)
-            Spacer()
-            Text("30 fps éco en veille • 60 fps actif")
-                .font(.system(size: 11))
-                .foregroundColor(.white.opacity(0.35))
+            toggle("Raccourcis globaux", \.globalHotkeysEnabled, "⌥⌘P  Pause     ⌥⌘C  Saveur suivante     ⌥⌘R  Rouge Sanction")
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 2)
-    }
-
-    private func sectionCard<Content: View>(title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundColor(accentColor)
-                Text(title)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .tracking(0.8)
-                    .foregroundColor(.white.opacity(0.52))
-            }
-            content()
-        }
-        .padding(13)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(cardBg)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(cardBorder, lineWidth: 1)
-                )
-        )
-    }
-
-    private func sliderRow(label: String, value: Binding<Double>, range: ClosedRange<Double>, format: @escaping (Double) -> String) -> some View {
-        VStack(spacing: 4) {
-            HStack {
-                Text(label)
-                    .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(0.78))
-                Spacer()
-                Text(format(value.wrappedValue))
-                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                    .foregroundColor(accentColor)
-            }
-            Slider(value: value, in: range)
-                .tint(accentColor)
-                .onChange(of: value.wrappedValue) { store.notifyConfig() }
-        }
-    }
-
-    private func actionButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundColor(.white.opacity(0.9))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(Color.white.opacity(0.07))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(Color.white.opacity(0.11), lineWidth: 1)
-                        )
-                )
-        }
-        .buttonStyle(.plain)
+        Button("Rétablir les réglages par défaut…") { store.confirmReset = true }
     }
 }
 
@@ -1571,6 +1020,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let store: WallpaperSettingsStore
     private let audioEngine: AudioCaptureEngine
     private var meterTimer: Timer?
+    private var meterRequested = false
 
     init(store: WallpaperSettingsStore, audioEngine: AudioCaptureEngine) {
         self.store = store
@@ -1580,10 +1030,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         if window == nil {
-            let hosting = NSHostingController(rootView: SettingsView(store: store))
+            let hosting = NSHostingController(rootView: SettingsView(store: store, meterVisibility: { [weak self] requested in
+                self?.meterRequested = requested
+                self?.syncMeter()
+            }))
+            hosting.sizingOptions = []
             let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 450, height: 765),
-                styleMask: [.titled, .closable, .fullSizeContentView],
+                contentRect: NSRect(x: 0, y: 0, width: 950, height: 678),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                 backing: .buffered,
                 defer: false
             )
@@ -1593,17 +1047,28 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
             win.isMovableByWindowBackground = true
             win.backgroundColor = NSColor(calibratedRed: 0.04, green: 0.05, blue: 0.08, alpha: 1.0)
             win.isReleasedWhenClosed = false
-            win.level = .floating
+            win.contentMinSize = NSSize(width: 820, height: 510)
+            win.setFrameAutosaveName("HelmetSettingsWide")
             win.contentViewController = hosting
             win.delegate = self
-            win.center()
+            if !win.setFrameUsingName("HelmetSettingsWide") { win.center() }
             self.window = win
         }
 
         store.connectedScreens = WallpaperWindowManager.currentScreens()
-        startMeterTimer()
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+        syncMeter()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) { syncMeter() }
+
+    private func syncMeter() {
+        if meterRequested && window?.occlusionState.contains(.visible) == true {
+            if meterTimer == nil { startMeterTimer() }
+        } else {
+            stopMeterTimer()
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -1611,7 +1076,6 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func startMeterTimer() {
-        stopMeterTimer()
         let timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
             guard let self = self else { return }
             let nextLevel: Double
@@ -1639,7 +1103,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func stopMeterTimer() {
-        meterTimer?.invalidate()
+        guard let timer = meterTimer else { return }
+        timer.invalidate()
         meterTimer = nil
+        store.meterStore.level = 0
     }
 }

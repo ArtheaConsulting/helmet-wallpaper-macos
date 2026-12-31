@@ -13,6 +13,20 @@ Fond d'écran animé **3D natif SceneKit + Metal** pour macOS (Apple Silicon), r
 
 ---
 
+## Télécharger et installer
+
+[**Télécharger HelmetWallpaper.dmg**](https://github.com/ArtheaConsulting/helmet-wallpaper-macos/releases/latest/download/HelmetWallpaper.dmg) · [Notes de version](https://github.com/ArtheaConsulting/helmet-wallpaper-macos/releases/latest)
+
+Sur un Mac Apple Silicon équipé de macOS 14.2 ou ultérieur, ouvrez le DMG et glissez **HelmetWallpaper** dans **Applications**. L’app se pilote depuis la barre des menus.
+
+La version 1.1.0 porte une signature ad hoc et n’est pas notariée par Apple. macOS peut bloquer son ouverture.
+
+## Réglages
+
+La fenêtre redimensionnable regroupe les réglages en six rubriques. Dans **Personnages**, choisissez un écran, puis un casque. Les couleurs de Poupou et de Pop se règlent sous les portraits. Le sélecteur d’écran de la rubrique **Audio et basses** permet de personnaliser l’égaliseur.
+
+![Les réglages des personnages](docs/screenshots/settings.png)
+
 ## Fonctionnalités principales
 
 ### 4 personnages 3D PBR haute finition
@@ -23,15 +37,15 @@ Fond d'écran animé **3D natif SceneKit + Metal** pour macOS (Apple Silicon), r
 ### Audio temps réel & Equalizer haute précision
 - **Capture audio système native macOS 14.2+** via CoreAudio Process Tap (aucun driver BlackHole/Loopback nécessaire) ou micro.
 - **FFT 2048 points (`vDSP`) sur 64 bandes logarithmiques** (`35 Hz → 16 kHz`) avec compensation de pente spectrale pour distinguer nettement basses, voix, synthés et cymbales.
-- **Ondes de choc 3D sur les oreilles** déclenchées exclusivement sur les vraies sub-basses (`36–95 Hz` avec rejet des caisses claires et voix), texture réglable de *Net / Laser* à *Diffus / Voluptueux*.
-- **Détection des drops majeurs** indépendante du volume : affiche en rythme avec les kicks la séquence LED **`DROP` → `THE` → `BASS`** (désactivable en 1 clic dans la barre des menus ou les réglages) ainsi que des réactions `♥` / `> <`.
+- **Ondes de choc 3D sur les oreilles** pilotées par les attaques de graves (environ 36–95 Hz). La détection compare leur énergie à celle du reste du spectre sur plusieurs fenêtres. La texture est réglable de *Net / Laser* à *Diffus / Voluptueux*.
+- **Détection adaptative des drops**. Après un passage où les graves sont en retrait, leur retour doit durer au moins 60 ms pour déclencher une réaction. Les retours marqués affichent **`DROP` → `THE` → `BASS`** et les transitions plus modérées peuvent déclencher `♥` ou `> <`. La détection utilise la FFT existante et reste indépendante de la sensibilité visuelle.
 
 ### Multi-écrans, ProMotion & Ultra-basse consommation
 - **1 personnage, 1 saveur et 1 style d'equalizer distincts par écran** + **Mode Duo complice** (les personnages sur deux écrans se jettent des regards et des clins d'œil).
 - **Support ProMotion 120 Hz, 180 Hz & Ultrawide 21:9 / 32:9** : `CADisplayLink` matériel par dalle calé sur `30` ou `60 fps` VSync (diviseurs exacts sans saccade) + halo d'arrière-plan studio plein écran configurable.
 - **Conçu pour tourner toute la journée sans y penser** :
-  - **Auto-pause intelligent (`0,0 %` GPU)** par zone du casque dès qu'une fenêtre recouvre le personnage.
-  - **Repos 100 % événementiel (`0,0 %` GPU, zéro polling 10 Hz)** entre les animations, réveil instantané sur mouvement souris, signal audio ou clignement autonome.
+  - **Pause automatique** du rendu sur chaque écran où le casque est masqué.
+  - **Repos entre les animations**. En mode Vivant, après huit secondes sans signal audio ni mouvement du pointeur, les grands mouvements automatiques cessent. Les clignements restent actifs. Le mode Autonome conserve les regards spontanés.
   - **Mode Éco Batterie auto** + réactions batterie (alerte *Rouge Sanction* sous 20 % et animation verte de remplissage au branchement) + **Mode Nuit auto (21h30–7h)**.
   - **Presets personnalisés**, rotation surprise de saveurs et raccourcis globaux optionnels (`⌥⌘P`, `⌥⌘C`, `⌥⌘R`).
 
@@ -53,6 +67,15 @@ Fond d'écran animé **3D natif SceneKit + Metal** pour macOS (Apple Silicon), r
 # 2. Lancer l'application
 open HelmetWallpaper.app
 ```
+
+### Tester la détection audio
+
+```bash
+./Tests/run.sh
+./Tests/run.sh --bench
+```
+
+Les tests injectent des signaux synthétiques à 44,1, 48 et 96 kHz dans le moteur audio sans ouvrir le micro. Le banc de mesure chronomètre le traitement hors ligne à 48 kHz, de l’entrée du tampon à la lecture des résultats, sans capture ni rendu 3D.
 
 ### Créer l'installeur `.dmg`
 
@@ -86,7 +109,8 @@ App/
 │   ├── AppDelegate.swift            # Barre des menus, préférences, raccourcis, lancement session
 │   ├── WallpaperWindowManager.swift # Fenêtres desktop multi-écrans, CADisplayLink VSync, auto-pause
 │   ├── HelmetSceneRenderer.swift    # Moteur 3D PBR SceneKit/Metal, shaders, matrice LED, physique cheveux
-│   ├── AudioCaptureEngine.swift     # CoreAudio Process Tap, FFT vDSP, détecteur kicks & drops majeurs
+│   ├── AudioCaptureEngine.swift     # CoreAudio Process Tap, FFT vDSP et détection des kicks
+│   ├── DropDetector.swift           # Analyse du retour des basses commune à tous les écrans
 │   ├── SugarPopFlavors.swift        # 10 palettes Sugar Pop Run & interpolation GPU
 │   ├── SettingsView.swift           # Interface SwiftUI de réglages & presets personnalisés
 │   ├── CharacterIcons.swift         # Icônes vectorielles dynamiques barre des menus
