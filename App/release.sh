@@ -16,7 +16,7 @@ check_source() {
     }
     local last previous
     last=$(gh release view -R "$repo" --json tagName -q .tagName)
-    previous=$(git show "$last:App/Resources/Info.plist" | plutil -extract CFBundleVersion raw -)
+    previous=$(git show "${last}:App/Resources/Info.plist" | plutil -extract CFBundleVersion raw -)
     [[ "$last" != "$tag" && "$previous" == <-> && "$build" == <-> && "$build" -gt "$previous" ]] || {
         echo "Augmentez la version et le numéro de build." >&2; exit 1
     }
