@@ -13,7 +13,7 @@ private func checkBassNod() {
         precondition(nod.active)
         var peaks = 0, previous = 0.0
         for _ in 0..<fps {
-            let pitch = nod.advance(dt: dt, motion: 0.44)
+            let pitch = nod.advance(dt: dt, amount: 0.44)
             if pitch > 0 && previous == 0 { peaks += 1 }
             previous = pitch
             nod.hear(halo: 0.68, kick: 0, beat: 0.46, enabled: true)
@@ -22,16 +22,30 @@ private func checkBassNod() {
         nod.hear(halo: 0.68, kick: 1, beat: 0.46, enabled: true)
         var maxPitch = 0.0
         for i in 1...fps {
-            let pitch = nod.advance(dt: dt, motion: 1.5)
+            let pitch = nod.advance(dt: dt, amount: 1.0)
             if i == 2 { nod.hear(halo: 1, kick: 1, beat: 0.46, enabled: true) }
-            precondition(pitch >= 0 && pitch <= 2.4 * .pi / 180 + 1e-10)
+            precondition(pitch >= 0 && pitch <= 8.0 * .pi / 180 + 1e-10)
             maxPitch = max(maxPitch, pitch)
             if Double(i) * dt > 0.34 { precondition(pitch == 0 && !nod.active) }
         }
-        precondition(maxPitch > 0.04)
+        precondition(maxPitch > 0.135)
         nod.hear(halo: 1, kick: 1, beat: 0.5, enabled: true)
-        precondition(nod.advance(dt: dt, motion: 0) == 0)
+        precondition(nod.advance(dt: dt, amount: 0) == 0 && !nod.active)
+        precondition(nod.advance(dt: dt, amount: 1) == 0)
+        for level in [0.01, 0.25, 0.5, 0.75, 1.0, 1.2] {
+            var pulse = BassNod()
+            pulse.hear(halo: 1, kick: 1, beat: 0.46, enabled: true)
+            var peak = 0.0
+            for _ in 0..<fps { peak = max(peak, pulse.advance(dt: dt, amount: level)) }
+            precondition(abs(peak - maxPitch * min(level, 1)) < 1e-10)
+        }
     }
+    precondition(BassNod.restoredAmount(nil, legacyEnabled: nil) == 0.5)
+    precondition(BassNod.restoredAmount(nil, legacyEnabled: true) == 0.5)
+    precondition(BassNod.restoredAmount(nil, legacyEnabled: false) == 0)
+    precondition(BassNod.restoredAmount(0.73, legacyEnabled: false) == 0.73)
+    precondition(BassNod.restoredAmount(0, legacyEnabled: true) == 0)
+    print("PASS nod amplitude, full stop and legacy settings")
     print("PASS ear halo, sustained bass, overlapping attacks, motion off and drop suppression")
 }
 

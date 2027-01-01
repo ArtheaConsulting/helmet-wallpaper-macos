@@ -315,7 +315,8 @@ struct CustomWallpaperPreset: Identifiable, Codable, Equatable {
     var shockwaveIntensity: Double
     var shockwaveSoftness: Double
     var audioSensitivity: Double
-    var bassNodEnabled: Bool? = nil  // Absent in older saved presets.
+    var bassNodEnabled: Bool? = nil  // Read legacy 1.3.2 presets.
+    var bassNodAmount: Double? = nil
     var livingExpressions: Bool
     var dropExpressions: Bool
     var dropTextEnabled: Bool?  // Optional for presets saved with 1.0

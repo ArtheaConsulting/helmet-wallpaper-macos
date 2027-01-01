@@ -52,7 +52,7 @@ La fenêtre redimensionnable regroupe les réglages en six rubriques. Dans **Per
 
 ### Réactions des casques
 
-Les quatre casques hochent légèrement la tête sur les basses qui font pulser le halo des oreilles. Le retour est plus lent que l’inclinaison. Une basse tenue ne répète pas le geste et les animations de drop restent prioritaires. Dans **Réglages → Mouvements**, ajustez **Rotation de la tête** pour doser l’amplitude ou désactivez **Hochement sur les basses** pour garder les effets lumineux seuls.
+Les quatre casques hochent légèrement la tête sur les basses qui font pulser le halo des oreilles. Le retour est plus lent que l’inclinaison. Une basse tenue ne répète pas le geste et les animations de drop restent prioritaires. Dans **Réglages → Mouvements**, le curseur **Hochement sur les basses** règle l’amplitude indépendamment de **Rotation de la tête**. À 0 %, le hochement s’arrête et le halo continue de pulser. Le réglage par défaut est de 50 % et chaque ambiance personnalisée conserve son propre niveau.
 
 Dans **Réglages → Audio → Drops**, les trois boutons d’aperçu permettent d’essayer les animations sans musique. Les aperçus manuels ne modifient pas les seuils de détection.
 

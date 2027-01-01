@@ -1,0 +1,3 @@
+Dans Réglages → Mouvements, le nouveau curseur « Hochement sur les basses » est indépendant de la rotation de la tête. Vous pouvez garder le regard fixe et laisser le casque suivre la musique.
+
+À 0 %, le hochement s’arrête sans couper le halo. À 50 %, le mouvement est plus marqué qu’avant. Si vous l’aviez désactivé, il reste à l’arrêt. Les ambiances personnalisées mémorisent le niveau choisi.

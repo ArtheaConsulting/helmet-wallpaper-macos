@@ -25,7 +25,7 @@ struct WallpaperConfig {
     var shockwaveIntensity: Double = 1.0  // 0.00 .. 1.50 (ear bass shockwave opacity/power)
     var shockwaveSoftness: Double = 0.0   // 0.00 (Net) .. 1.00 (Diffus / Voluptueux)
     var audioSensitivity: Double = 0.70   // 0.10 .. 2.00
-    var bassNodEnabled = true
+    var bassNodAmount = BassNod.defaultAmount
     var livingExpressions: Bool = true    // Rare natural winks in idle
     var dropExpressions: Bool = true      // Character expressions and signature messages
     var dropTextEnabled: Bool = true      // Beat-synced "DROP" -> "THE" -> "BASS" LED typography on exceptional drops
@@ -1820,7 +1820,7 @@ final class HelmetSceneRenderer {
         headRoll += (targetRoll - headRoll) * min(1.0, dt * 6.0)
 
         let gesture = reaction.headOffset()
-        let nod = bassNod.advance(dt: dt, motion: hm)
+        let nod = bassNod.advance(dt: dt, amount: config.bassNodAmount)
         let pitch = headPitch + hm * gesture.pitch + nod * (reaction.active ? 1 - reaction.envelope : 1)
         helmetNode.eulerAngles = SCNVector3(CGFloat(pitch), CGFloat(headYaw),
                                            CGFloat(headRoll + hm * gesture.roll))
@@ -2092,7 +2092,7 @@ final class HelmetSceneRenderer {
         earBassPulse += (targetEarBass - earBassPulse) * min(1.0, dt * earRate)
         // Sample the music-only envelope, before adding charge or drop lighting.
         bassNod.hear(halo: earBassPulse, kick: firedKick ? Double(kickStrength) : 0,
-                     beat: beatIntervalEst, enabled: audioFresh && config.bassNodEnabled && hm > 0
+                     beat: beatIntervalEst, enabled: audioFresh && config.bassNodAmount > 0
                          && !bootActive && !chargeActive && !reaction.active)
 
         let targetAct = (!bootActive && (hasAudio || silenceTimer < 0.9)) ? 1.0 : 0.0

@@ -82,7 +82,7 @@ final class WallpaperSettingsStore: ObservableObject {
     @Published var shockwaveIntensity: Double
     @Published var shockwaveSoftness: Double
     @Published var audioSensitivity: Double
-    @Published var bassNodEnabled: Bool
+    @Published var bassNodAmount: Double
     @Published var livingExpressions: Bool
     @Published var dropExpressions: Bool
     @Published var dropTextEnabled: Bool
@@ -141,7 +141,7 @@ final class WallpaperSettingsStore: ObservableObject {
         self.shockwaveIntensity = config.shockwaveIntensity
         self.shockwaveSoftness = config.shockwaveSoftness
         self.audioSensitivity = config.audioSensitivity
-        self.bassNodEnabled = config.bassNodEnabled
+        self.bassNodAmount = config.bassNodAmount
         self.livingExpressions = config.livingExpressions
         self.dropExpressions = config.dropExpressions
         self.dropTextEnabled = config.dropTextEnabled
@@ -183,7 +183,7 @@ final class WallpaperSettingsStore: ObservableObject {
             shockwaveIntensity: shockwaveIntensity,
             shockwaveSoftness: shockwaveSoftness,
             audioSensitivity: audioSensitivity,
-            bassNodEnabled: bassNodEnabled,
+            bassNodAmount: bassNodAmount,
             livingExpressions: livingExpressions,
             dropExpressions: dropExpressions,
             dropTextEnabled: dropTextEnabled,
@@ -398,7 +398,7 @@ final class WallpaperSettingsStore: ObservableObject {
             shockwaveIntensity: shockwaveIntensity,
             shockwaveSoftness: shockwaveSoftness,
             audioSensitivity: audioSensitivity,
-            bassNodEnabled: bassNodEnabled,
+            bassNodAmount: bassNodAmount,
             livingExpressions: livingExpressions,
             dropExpressions: dropExpressions,
             dropTextEnabled: dropTextEnabled,
@@ -430,7 +430,7 @@ final class WallpaperSettingsStore: ObservableObject {
         shockwaveIntensity = p.shockwaveIntensity
         shockwaveSoftness = p.shockwaveSoftness
         audioSensitivity = p.audioSensitivity
-        bassNodEnabled = p.bassNodEnabled ?? true
+        bassNodAmount = BassNod.restoredAmount(p.bassNodAmount, legacyEnabled: p.bassNodEnabled)
         livingExpressions = p.livingExpressions
         dropExpressions = p.dropExpressions
         dropTextEnabled = p.dropTextEnabled ?? dropTextEnabled
@@ -538,7 +538,7 @@ final class WallpaperSettingsStore: ObservableObject {
         gazeMode = "living"
         gazeAmplitude = 1.0
         headMotion = 0.85
-        bassNodEnabled = true
+        bassNodAmount = BassNod.defaultAmount
         helmetScale = 0.90
         ledBrightness = 1.0
         bloomStrength = 1.0
@@ -938,7 +938,20 @@ struct SettingsView: View {
             Divider()
             slider("Amplitude des yeux", \.gazeAmplitude, 0...2)
             slider("Rotation de la tête", \.headMotion, 0...1.5)
-            toggle("Hochement sur les basses", \.bassNodEnabled, "La tête s’incline légèrement sur les impacts graves. La rotation règle l’amplitude.")
+            HStack(spacing: 14) {
+                Text("Hochement sur les basses").frame(width: 165, alignment: .leading)
+                Slider(value: Binding(get: { store.bassNodAmount }, set: { value in
+                    let amount = (value * 100).rounded() / 100
+                    guard amount != store.bassNodAmount else { return }
+                    store.bassNodAmount = amount
+                    store.notifyConfig()
+                }), in: 0...1)
+                    .accessibilityLabel("Hochement sur les basses")
+                    .accessibilityValue(store.bassNodAmount == 0 ? "Désactivé" : "\(Int((store.bassNodAmount * 100).rounded())) %")
+                Text(store.bassNodAmount == 0 ? "Arrêt" : "\(Int((store.bassNodAmount * 100).rounded())) %")
+                    .monospacedDigit().foregroundStyle(accent).frame(width: 53, alignment: .trailing)
+            }
+            .help("À 0 %, seul le hochement s’arrête. Le halo et la rotation restent inchangés.")
             toggle("Clins d’œil spontanés", \.livingExpressions)
         }
         group("Essayer une animation") {
