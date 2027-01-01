@@ -8,6 +8,23 @@ struct SurpriseTests {
         let screens = models.indices.map {
             ScreenDescriptor(id: String($0), index: $0 + 1, name: "Test", isMain: $0 == 0, resolution: "1920×1080")
         }
+        let settings = WallpaperSettingsStore(config: WallpaperConfig(), audioMode: .systemAudio,
+            launchAtLogin: false, screens: screens)
+        precondition(settings.currentConfig.alternateBassNods)
+        settings.alternateBassNods = false
+        settings.bassNodAmount = 0.82
+        settings.saveCurrentAsCustomPreset(name: "Simple")
+        let data = try! JSONEncoder().encode(settings.customPresets.last!)
+        var preset = try! JSONDecoder().decode(CustomWallpaperPreset.self, from: data)
+        settings.alternateBassNods = true
+        settings.bassNodAmount = 0
+        settings.applyCustomPreset(preset)
+        precondition(!settings.currentConfig.alternateBassNods && settings.currentConfig.bassNodAmount == 0.82)
+        preset.alternateBassNods = nil
+        preset.bassNodAmount = 0
+        settings.applyCustomPreset(preset)
+        precondition(!settings.currentConfig.alternateBassNods && settings.currentConfig.bassNodAmount == 0)
+        print("PASS custom nod settings and legacy presets")
         var draws = 0
         for count in 0...screens.count {
             for target in 0..<max(1, count) {

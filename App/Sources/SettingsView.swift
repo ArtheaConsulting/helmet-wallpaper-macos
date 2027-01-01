@@ -83,6 +83,7 @@ final class WallpaperSettingsStore: ObservableObject {
     @Published var shockwaveSoftness: Double
     @Published var audioSensitivity: Double
     @Published var bassNodAmount: Double
+    @Published var alternateBassNods: Bool
     @Published var livingExpressions: Bool
     @Published var dropExpressions: Bool
     @Published var dropTextEnabled: Bool
@@ -142,6 +143,7 @@ final class WallpaperSettingsStore: ObservableObject {
         self.shockwaveSoftness = config.shockwaveSoftness
         self.audioSensitivity = config.audioSensitivity
         self.bassNodAmount = config.bassNodAmount
+        self.alternateBassNods = config.alternateBassNods
         self.livingExpressions = config.livingExpressions
         self.dropExpressions = config.dropExpressions
         self.dropTextEnabled = config.dropTextEnabled
@@ -184,6 +186,7 @@ final class WallpaperSettingsStore: ObservableObject {
             shockwaveSoftness: shockwaveSoftness,
             audioSensitivity: audioSensitivity,
             bassNodAmount: bassNodAmount,
+            alternateBassNods: alternateBassNods,
             livingExpressions: livingExpressions,
             dropExpressions: dropExpressions,
             dropTextEnabled: dropTextEnabled,
@@ -399,6 +402,7 @@ final class WallpaperSettingsStore: ObservableObject {
             shockwaveSoftness: shockwaveSoftness,
             audioSensitivity: audioSensitivity,
             bassNodAmount: bassNodAmount,
+            alternateBassNods: alternateBassNods,
             livingExpressions: livingExpressions,
             dropExpressions: dropExpressions,
             dropTextEnabled: dropTextEnabled,
@@ -431,6 +435,7 @@ final class WallpaperSettingsStore: ObservableObject {
         shockwaveSoftness = p.shockwaveSoftness
         audioSensitivity = p.audioSensitivity
         bassNodAmount = BassNod.restoredAmount(p.bassNodAmount, legacyEnabled: p.bassNodEnabled)
+        alternateBassNods = p.alternateBassNods ?? alternateBassNods
         livingExpressions = p.livingExpressions
         dropExpressions = p.dropExpressions
         dropTextEnabled = p.dropTextEnabled ?? dropTextEnabled
@@ -539,6 +544,7 @@ final class WallpaperSettingsStore: ObservableObject {
         gazeAmplitude = 1.0
         headMotion = 0.85
         bassNodAmount = BassNod.defaultAmount
+        alternateBassNods = true
         helmetScale = 0.90
         ledBrightness = 1.0
         bloomStrength = 1.0
@@ -952,6 +958,8 @@ struct SettingsView: View {
                     .monospacedDigit().foregroundStyle(accent).frame(width: 53, alignment: .trailing)
             }
             .help("À 0 %, seul le hochement s’arrête. Le halo et la rotation restent inchangés.")
+            toggle("Alterner rebond et balancement", \.alternateBassNods,
+                   "Le geste change tous les 8 impacts de basse. Désactivez pour garder le hochement simple.")
             toggle("Clins d’œil spontanés", \.livingExpressions)
         }
         group("Essayer une animation") {

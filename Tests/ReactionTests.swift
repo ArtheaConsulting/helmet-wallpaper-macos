@@ -4,39 +4,39 @@ private func checkBassNod() {
     for fps in [30, 60] {
         let dt = 1.0 / Double(fps)
         var nod = BassNod()
-        nod.hear(halo: 0.85, kick: 1, beat: 0.46, enabled: false)
+        nod.hear(halo: 0.85, kick: 1, beat: 0.46, enabled: false, alternating: false)
         precondition(!nod.active)
-        nod.hear(halo: 0.85, kick: 0, beat: 0.46, enabled: true)
+        nod.hear(halo: 0.85, kick: 0, beat: 0.46, enabled: true, alternating: false)
         precondition(!nod.active) // No delayed onset after a drop.
-        nod.hear(halo: 0.05, kick: 0, beat: 0.46, enabled: true)
-        nod.hear(halo: 0.60, kick: 0, beat: 0.46, enabled: true)
+        nod.hear(halo: 0.05, kick: 0, beat: 0.46, enabled: true, alternating: false)
+        nod.hear(halo: 0.60, kick: 0, beat: 0.46, enabled: true, alternating: false)
         precondition(nod.active)
         var peaks = 0, previous = 0.0
         for _ in 0..<fps {
-            let pitch = nod.advance(dt: dt, amount: 0.44)
+            let pitch = nod.advance(dt: dt, amount: 0.44).pitch
             if pitch > 0 && previous == 0 { peaks += 1 }
             previous = pitch
-            nod.hear(halo: 0.68, kick: 0, beat: 0.46, enabled: true)
+            nod.hear(halo: 0.68, kick: 0, beat: 0.46, enabled: true, alternating: false)
         }
         precondition(peaks == 1 && !nod.active && previous == 0)
-        nod.hear(halo: 0.68, kick: 1, beat: 0.46, enabled: true)
+        nod.hear(halo: 0.68, kick: 1, beat: 0.46, enabled: true, alternating: false)
         var maxPitch = 0.0
         for i in 1...fps {
-            let pitch = nod.advance(dt: dt, amount: 1.0)
-            if i == 2 { nod.hear(halo: 1, kick: 1, beat: 0.46, enabled: true) }
+            let pitch = nod.advance(dt: dt, amount: 1.0).pitch
+            if i == 2 { nod.hear(halo: 1, kick: 1, beat: 0.46, enabled: true, alternating: false) }
             precondition(pitch >= 0 && pitch <= 8.0 * .pi / 180 + 1e-10)
             maxPitch = max(maxPitch, pitch)
             if Double(i) * dt > 0.34 { precondition(pitch == 0 && !nod.active) }
         }
         precondition(maxPitch > 0.135)
-        nod.hear(halo: 1, kick: 1, beat: 0.5, enabled: true)
-        precondition(nod.advance(dt: dt, amount: 0) == 0 && !nod.active)
-        precondition(nod.advance(dt: dt, amount: 1) == 0)
+        nod.hear(halo: 1, kick: 1, beat: 0.5, enabled: true, alternating: false)
+        precondition(nod.advance(dt: dt, amount: 0).pitch == 0 && !nod.active)
+        precondition(nod.advance(dt: dt, amount: 1).pitch == 0)
         for level in [0.01, 0.25, 0.5, 0.75, 1.0, 1.2] {
             var pulse = BassNod()
-            pulse.hear(halo: 1, kick: 1, beat: 0.46, enabled: true)
+            pulse.hear(halo: 1, kick: 1, beat: 0.46, enabled: true, alternating: false)
             var peak = 0.0
-            for _ in 0..<fps { peak = max(peak, pulse.advance(dt: dt, amount: level)) }
+            for _ in 0..<fps { peak = max(peak, pulse.advance(dt: dt, amount: level).pitch) }
             precondition(abs(peak - maxPitch * min(level, 1)) < 1e-10)
         }
     }
@@ -49,7 +49,58 @@ private func checkBassNod() {
     print("PASS ear halo, sustained bass, overlapping attacks, motion off and drop suppression")
 }
 
+private func checkAlternatingNods() {
+    for fps in [30, 60] {
+        let dt = 1.0 / Double(fps)
+        var nod = BassNod()
+        func strike(_ alternating: Bool = true, enabled: Bool = true) {
+            nod.hear(halo: 1, kick: 1, beat: 0.4, enabled: enabled, alternating: alternating)
+        }
+        // Isolate each gesture. Rejected attacks and rests must not consume steps.
+        for i in 0..<33 {
+            strike()
+            var peak = 0.0, trough = 0.0, roll = 0.0
+            for frame in 0..<fps {
+                if frame == 1 { strike() }
+                if frame == fps / 2 { strike(enabled: false) }
+                let pose = nod.advance(dt: dt, amount: 1)
+                peak = max(peak, pose.pitch)
+                trough = min(trough, pose.pitch)
+                if abs(pose.roll) > abs(roll) { roll = pose.roll }
+                nod.hear(halo: 0.8, kick: 0, beat: 0.4, enabled: true, alternating: true)
+            }
+            precondition(!nod.active && trough < -0.02)
+            if i % 16 < 8 {
+                precondition(peak > 0.095 && abs(roll) < 0.043)
+                precondition((roll > 0) == i.isMultiple(of: 2))
+            } else {
+                precondition(abs(roll) > 0.065 && (roll > 0) == (i / 2).isMultiple(of: 2))
+                precondition(i.isMultiple(of: 2) ? peak > 0.12 : peak < 0.055)
+            }
+        }
+
+        // At a fast cadence the previous swing keeps moving through the change.
+        nod = BassNod()
+        for i in 0..<17 {
+            strike()
+            for j in 0..<(fps / 3) {
+                let pose = nod.advance(dt: dt, amount: 0.82)
+                if i == 16 && j == 0 { precondition(pose.roll < -0.01) }
+                precondition(abs(pose.pitch) <= 8 * .pi / 180 * 0.82)
+                precondition(abs(pose.roll) <= 4.4 * .pi / 180 * 0.82)
+            }
+        }
+        precondition(nod.advance(dt: dt, amount: 0) == (0, 0) && !nod.active)
+        precondition(nod.advance(dt: dt, amount: 1) == (0, 0))
+        strike(false)
+        let simple = nod.advance(dt: dt, amount: 1)
+        precondition(simple.pitch > 0 && simple.roll == 0)
+    }
+    print("PASS 8 rebounds / 8 sways, recovery, suppression and full stop at 30 and 60 fps")
+}
+
 func checkReactions() {
+    checkAlternatingNods()
     checkBassNod()
     typealias Kind = DropEvent.Kind
     for model in DropReaction.Persona.allCases {

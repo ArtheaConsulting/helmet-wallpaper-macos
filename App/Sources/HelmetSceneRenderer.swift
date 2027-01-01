@@ -26,6 +26,7 @@ struct WallpaperConfig {
     var shockwaveSoftness: Double = 0.0   // 0.00 (Net) .. 1.00 (Diffus / Voluptueux)
     var audioSensitivity: Double = 0.70   // 0.10 .. 2.00
     var bassNodAmount = BassNod.defaultAmount
+    var alternateBassNods = true
     var livingExpressions: Bool = true    // Rare natural winks in idle
     var dropExpressions: Bool = true      // Character expressions and signature messages
     var dropTextEnabled: Bool = true      // Beat-synced "DROP" -> "THE" -> "BASS" LED typography on exceptional drops
@@ -1821,9 +1822,10 @@ final class HelmetSceneRenderer {
 
         let gesture = reaction.headOffset()
         let nod = bassNod.advance(dt: dt, amount: config.bassNodAmount)
-        let pitch = headPitch + hm * gesture.pitch + nod * (reaction.active ? 1 - reaction.envelope : 1)
+        let nodWeight = reaction.active ? 1 - reaction.envelope : 1
+        let pitch = headPitch + hm * gesture.pitch + nod.pitch * nodWeight
         helmetNode.eulerAngles = SCNVector3(CGFloat(pitch), CGFloat(headYaw),
-                                           CGFloat(headRoll + hm * gesture.roll))
+                                           CGFloat(headRoll + hm * gesture.roll + nod.roll * nodWeight))
 
         // Real 2-link physical spring-pendulum hair simulation (C1-smooth low-pass dynamics — zero equalizer stutter!)
         if let hn = hairNode {
@@ -2093,7 +2095,8 @@ final class HelmetSceneRenderer {
         // Sample the music-only envelope, before adding charge or drop lighting.
         bassNod.hear(halo: earBassPulse, kick: firedKick ? Double(kickStrength) : 0,
                      beat: beatIntervalEst, enabled: audioFresh && config.bassNodAmount > 0
-                         && !bootActive && !chargeActive && !reaction.active)
+                         && !bootActive && !chargeActive && !reaction.active,
+                     alternating: config.alternateBassNods)
 
         let targetAct = (!bootActive && (hasAudio || silenceTimer < 0.9)) ? 1.0 : 0.0
         eqActivity += (targetAct - eqActivity) * min(1.0, dt * (targetAct > eqActivity ? 8.0 : 2.6))

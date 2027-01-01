@@ -1,0 +1,5 @@
+Les quatre casques changent de geste tous les huit impacts de basse. Après huit rebonds, la tête se balance légèrement de gauche à droite pendant huit impacts. Les animations de drop gardent la priorité.
+
+Dans Réglages → Mouvements, désactivez « Alterner rebond et balancement » pour retrouver le hochement simple. Réglez « Hochement sur les basses » à 0 % pour couper les deux gestes sans toucher au halo ni à la rotation de la tête.
+
+Votre amplitude actuelle est conservée, y compris si elle est à 0 %. Les ambiances personnalisées enregistrent aussi le choix de l’alternance.

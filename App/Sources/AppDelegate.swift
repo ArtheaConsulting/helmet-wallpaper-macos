@@ -160,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             defaults.object(forKey: "bassNodAmount") as? Double,
             legacyEnabled: defaults.object(forKey: "bassNodEnabled") as? Bool
         )
+        if let alternate = defaults.object(forKey: "alternateBassNods") as? Bool { config.alternateBassNods = alternate }
         if defaults.object(forKey: "livingExpressions") != nil { config.livingExpressions = defaults.bool(forKey: "livingExpressions") }
         if defaults.object(forKey: "dropExpressions") != nil { config.dropExpressions = defaults.bool(forKey: "dropExpressions") }
         if defaults.object(forKey: "dropTextEnabled") != nil { config.dropTextEnabled = defaults.bool(forKey: "dropTextEnabled") }
@@ -210,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defaults.set(config.shockwaveSoftness, forKey: "shockwaveSoftness")
         defaults.set(config.audioSensitivity, forKey: "audioSensitivity")
         defaults.set(config.bassNodAmount, forKey: "bassNodAmount")
+        defaults.set(config.alternateBassNods, forKey: "alternateBassNods")
         defaults.set(config.livingExpressions, forKey: "livingExpressions")
         defaults.set(config.dropExpressions, forKey: "dropExpressions")
         defaults.set(config.dropTextEnabled, forKey: "dropTextEnabled")
