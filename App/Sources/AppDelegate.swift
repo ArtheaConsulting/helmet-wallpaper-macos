@@ -34,6 +34,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         wireCallbacks()
         setupStatusBar()
+        settingsStore.updates.onReminderChange = { [weak self] in
+            self?.updateStatusBarIcon()
+            self?.rebuildMenu()
+        }
+        settingsStore.updates.start()
         hotkeyManager.setEnabled(config.globalHotkeysEnabled)
         wallpaperManager.start()
         audioEngine.setMode(audioMode)
@@ -231,7 +236,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             primaryModel = config.helmetModel
         }
         btn.image = makeCharacterMenuBarIcon(model: primaryModel, size: NSSize(width: 20, height: 20))
-        btn.toolTip = "Helmet Wallpaper 3D"
+        let pending = settingsStore.updates.available
+        btn.title = pending == nil ? "" : "↑"
+        statusItem.length = pending == nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
+        btn.toolTip = pending.map { "Helmet Wallpaper \($0) disponible" } ?? "Helmet Wallpaper 3D"
     }
 
     private func rebuildMenu() {
@@ -244,6 +252,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
 
         menu.addItem(makeItem("Réglages…", action: #selector(openSettings), key: ","))
+        let updates = settingsStore.updates
+        let updateTitle = updates.available.map { "Mise à jour \($0) disponible…" } ?? "Rechercher des mises à jour…"
+        let check = NSMenuItem(title: updateTitle, action: #selector(Updates.check(_:)), keyEquivalent: "")
+        check.target = updates
+        menu.addItem(check)
         menu.addItem(.separator())
 
         let djItem = makeItem("Casque DJ", action: #selector(selectHelmetDJ))

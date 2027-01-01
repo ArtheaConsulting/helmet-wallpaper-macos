@@ -20,3 +20,12 @@ __pycache__/
 *.pyc
 *.blend1
 *.blend2
+
+# Local distribution files and credentials
+/appcast.xml
+*.xcarchive/
+*.p8
+*.p12
+*.key
+*.cer
+*.certSigningRequest

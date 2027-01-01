@@ -102,6 +102,7 @@ final class WallpaperSettingsStore: ObservableObject {
     @Published var newPresetName: String = ""
     let statusStore = SettingsStatusStore()
     let meterStore = AudioMeterStore()
+    let updates = Updates()
 
     var onConfigChanged: ((WallpaperConfig) -> Void)?
     var onCustomPresetsChanged: (([CustomWallpaperPreset]) -> Void)?
@@ -1013,7 +1014,33 @@ struct SettingsView: View {
             }
             toggle("Raccourcis globaux", \.globalHotkeysEnabled, "⌥⌘P  Pause     ⌥⌘C  Saveur suivante     ⌥⌘R  Rouge Sanction")
         }
+        group("Mises à jour") {
+            UpdateSettings(updates: store.updates)
+        }
         Button("Rétablir les réglages par défaut…") { store.confirmReset = true }
+    }
+}
+
+private struct UpdateSettings: View {
+    @ObservedObject var updates: Updates
+    private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Version \(version)")
+                Spacer()
+                Button(updates.available.map { "Voir la version \($0)…" } ?? "Rechercher des mises à jour…") {
+                    updates.check(nil)
+                }.disabled(!updates.canCheck)
+            }
+            HStack {
+                Text("Vérifier chaque jour sur GitHub")
+                Spacer()
+                Toggle("Vérification automatique", isOn: Binding(get: { updates.automatic }, set: updates.setAutomatic))
+                    .labelsHidden().toggleStyle(.switch).controlSize(.small)
+            }
+        }
     }
 }
 

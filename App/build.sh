@@ -8,11 +8,16 @@ CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
 
+sparkle=$(mktemp -d)
+trap 'rm -rf "$sparkle"' EXIT
+"$SCRIPT_DIR/sparkle.sh" "$sparkle"
+
 echo "Building HelmetWallpaper.app (Pure Native SceneKit + Metal 3D)..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RES_DIR"
 
 swiftc -O -target arm64-apple-macosx14.2 \
+  -F "$sparkle" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks \
   -framework AppKit \
   -framework SwiftUI \
   -framework Combine \
@@ -34,6 +39,7 @@ swiftc -O -target arm64-apple-macosx14.2 \
   "$ROOT/App/Sources/HelmetSceneRenderer.swift" \
   "$ROOT/App/Sources/WallpaperWindowManager.swift" \
   "$ROOT/App/Sources/SettingsView.swift" \
+  "$ROOT/App/Sources/Updates.swift" \
   "$ROOT/App/Sources/AppDelegate.swift" \
   "$ROOT/App/Sources/main.swift" \
   -o "$MACOS_DIR/HelmetWallpaper"
@@ -55,6 +61,15 @@ if [ -f "$ROOT/App/Resources/AppIcon.icns" ]; then
   cp "$ROOT/App/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
 fi
 
+framework="$CONTENTS/Frameworks/Sparkle.framework"
+mkdir -p "$CONTENTS/Frameworks"
+ditto "$sparkle/Sparkle.framework" "$framework"
+cp "$sparkle/LICENSE" "$RES_DIR/Sparkle-LICENSE.txt"
+# The app is not sandboxed and doesn't use Sparkle's optional XPC services.
+for part in XPCServices Headers PrivateHeaders Modules; do
+  rm -rf "$framework/$part" "$framework/Versions/B/$part"
+done
+
 # Stable local code signing keeps macOS audio permissions across rebuilds when
 # a "HelmetWallpaper Local" certificate exists in Keychain (or HELMET_CODESIGN_ID is set).
 DETECTED_SIGN_ID="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 'HelmetWallpaper Local' | awk -F'"' '{print $2}' || true)"
@@ -66,6 +81,16 @@ else
   echo "Signing with stable identity: $SIGN_IDENTITY"
 fi
 
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+sign=(--force --sign "$SIGN_IDENTITY")
+if [[ "$SIGN_IDENTITY" != "-" || "${HELMET_ARCHIVE:-0}" == 1 ]]; then
+    sign+=(--options runtime)
+    if [[ "$SIGN_IDENTITY" == "Developer ID Application:"* ]]; then
+        sign+=(--timestamp)
+    fi
+fi
+for component in "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app" "$framework" "$APP_BUNDLE"; do
+    codesign "${sign[@]}" "$component"
+done
+codesign --verify --deep --strict "$APP_BUNDLE"
 echo "Done! Built and signed: $APP_BUNDLE"
 ls -lh "$MACOS_DIR/HelmetWallpaper" "$RES_DIR/"

@@ -19,7 +19,15 @@ Fond d'écran animé **3D natif SceneKit + Metal** pour macOS (Apple Silicon), r
 
 Sur un Mac Apple Silicon équipé de macOS 14.2 ou ultérieur, ouvrez le DMG et glissez **HelmetWallpaper** dans **Applications**. L’app se pilote depuis la barre des menus.
 
-La version 1.2.2 porte une signature ad hoc et n’est pas notariée par Apple. macOS peut bloquer son ouverture.
+À partir de la **1.3.0**, l’app distribuée sur GitHub est signée avec Developer ID et notariée par Apple. Au premier lancement, macOS peut demander de confirmer l’ouverture de l’app téléchargée et d’autoriser l’accès à l’audio.
+
+### Mettre à jour
+
+Si vous utilisez la 1.2.2 ou une version antérieure, quittez-la et installez la nouvelle app depuis le DMG une dernière fois. Conservez l’app dans **Applications**.
+
+L’app vérifie chaque jour la dernière version stable sur GitHub. Quand une mise à jour est disponible, une flèche apparaît à côté du casque dans la barre des menus. Cliquez sur le casque puis sur le message de mise à jour pour choisir quand installer et relancer l’app. Vous pouvez aussi cliquer sur **Rechercher des mises à jour…** à tout moment. La vérification quotidienne se désactive dans **Réglages → Système → Mises à jour**.
+
+[Sparkle](https://sparkle-project.org/) vérifie la signature de l’annonce et celle du DMG avant de l’ouvrir. Le contrôle utilise une requête HTTPS vers GitHub, sans envoyer d’audio ni de profil système.
 
 ## Réglages
 
@@ -71,6 +79,7 @@ Un retour modéré des graves anime les yeux pendant deux temps. Sur un gros dro
 ## Prérequis
 
 - **macOS 14.2+** (Sonoma / Sequoia / Tahoe) sur **Apple Silicon (`arm64`)**
+- **Accès à GitHub à la première compilation** pour récupérer Sparkle 2.11.2. Le script vérifie l’empreinte SHA-256 de l’archive à chaque compilation.
 - **Xcode Command Line Tools** (`xcode-select --install`) pour compiler
 
 ---
@@ -98,8 +107,26 @@ Les tests injectent des signaux synthétiques à 44,1, 48 et 96 kHz dans le mote
 
 ```bash
 ./App/package_dmg.sh
-# Génère HelmetWallpaper.dmg (~10 Mo)
+# Génère HelmetWallpaper.dmg pour un test local
 ```
+
+### Publier une mise à jour sur GitHub
+
+La publication officielle nécessite Xcode connecté à l’équipe Apple Developer, la clé privée Sparkle du projet dans le trousseau du Mac de publication et GitHub CLI connecté au dépôt. La compilation locale suffit pour développer.
+
+1. Augmentez `CFBundleShortVersionString` et `CFBundleVersion` dans `App/Resources/Info.plist`. Sparkle compare le second, un entier strictement croissant.
+2. Publiez le code sur `main` et récupérez les tags avec `git fetch --tags`.
+3. Sur le Mac de publication, exécutez la commande suivante avec l’identifiant de votre équipe.
+
+```bash
+HELMET_TEAM_ID=VOTRE_TEAM_ID ./App/release.sh
+```
+
+Le script teste le code, fait signer et notarier l’app par Xcode, valide son ticket Apple, crée le DMG, signe le DMG et le flux Sparkle, puis prépare un brouillon GitHub. Si Apple prend plus de 30 minutes, relancez `./App/release.sh --resume DOSSIER` avec le dossier indiqué.
+
+4. Relisez les notes dans GitHub Releases. Conservez **HelmetWallpaper.dmg** et **appcast.xml** ensemble, sans les modifier, et publiez le brouillon en tant que dernière version stable. Le flux pointe vers le DMG de cette version précise. Une release sans ce flux interromprait les recherches de mises à jour.
+
+Conservez une copie sécurisée de la clé de signature Sparkle avant de changer de Mac. Seule la clé publique figure dans le dépôt. La licence de Sparkle est incluse dans l’app.
 
 ### Déployer sur un autre Mac via SSH
 
@@ -126,6 +153,7 @@ App/
 │   ├── AppDelegate.swift            # Barre des menus, préférences, raccourcis, lancement session
 │   ├── WallpaperWindowManager.swift # Fenêtres desktop multi-écrans, CADisplayLink VSync, auto-pause
 │   ├── HelmetSceneRenderer.swift    # Moteur 3D PBR SceneKit/Metal, shaders, matrice LED, physique cheveux
+│   ├── Updates.swift                # Recherche et installation des mises à jour avec Sparkle
 │   ├── AudioCaptureEngine.swift     # CoreAudio Process Tap, FFT vDSP et détection des kicks
 │   ├── DropDetector.swift           # Analyse du retour des basses commune à tous les écrans
 │   ├── DropReaction.swift           # Expressions, messages et gestes synchronisés par casque
