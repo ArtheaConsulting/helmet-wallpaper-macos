@@ -1,0 +1,3 @@
+Un nouveau bouton « Surprise ! » fait son apparition dans le menu du casque et dans Réglages → Personnages.
+
+Un clic tire un autre casque. Si Pop ou Poupou apparaît, sa couleur change aussi. Sur plusieurs écrans, le tirage évite les doublons quand c’est possible.

@@ -217,6 +217,37 @@ final class WallpaperSettingsStore: ObservableObject {
         perScreenModels[screenID] ?? helmetModel
     }
 
+    static let models = ["dj", "singer", "poupou", "pop"]
+
+    /// One draw per click. Prefer a character not already on another display.
+    func surprise(on screenID: String?) {
+        let target = allScreens ? (screenID ?? connectedScreens.first?.id) : nil
+        let current = target.map(modelForScreen) ?? helmetModel
+        let alternatives = Self.models.filter { $0 != current }
+        let unused = alternatives.filter { candidate in
+            !allScreens || !connectedScreens.contains { $0.id != target && modelForScreen($0.id) == candidate }
+        }
+        guard let next = (unused.isEmpty ? alternatives : unused).randomElement() else { return }
+        let previousFlavor = target.map(flavorForScreen) ?? (current == "pop" ? popFlavor : poupouFlavor)
+        let flavor = (next == "pop" || next == "poupou")
+            ? SugarPopFlavor.all.filter { $0.id != previousFlavor }.randomElement()?.id : nil
+
+        // Apply both choices together so the renderer never loads an intermediate look.
+        isUpdating = true
+        if let target {
+            setModel(next, forScreen: target)
+            if let flavor { setFlavor(flavor, forScreen: target) }
+        } else {
+            helmetModel = next
+            if next != "pop" && eqStyle == "temples" { eqStyle = "horizon" }
+            if let flavor {
+                if next == "pop" { popFlavor = flavor } else { poupouFlavor = flavor }
+            }
+        }
+        isUpdating = false
+        notifyConfig()
+    }
+
     func setModel(_ model: String, forScreen screenID: String) {
         let prev = modelForScreen(screenID)
         perScreenModels[screenID] = model
@@ -579,7 +610,6 @@ struct SettingsView: View {
     var meterVisibility: (Bool) -> Void = { _ in }
     private let accent = Color(red: 0.39, green: 0.77, blue: 1.0)
     private let panel = Color(white: 0.145)
-    private let models = ["dj", "singer", "poupou", "pop"]
     private static let names = ["dj":"DJ", "singer":"Chanteuse", "poupou":"Poupou", "pop":"Pop"]
     // The four thumbnails are offline renders. No second SceneKit scene in Settings.
     private static let portraits: [String: NSImage] = {
@@ -615,6 +645,13 @@ struct SettingsView: View {
                         Text(store.page.subtitle).font(.system(size: 13)).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
+                    if store.page == .characters {
+                        Button { store.surprise(on: screen?.id) } label: {
+                            Label("Surprise !", systemImage: "dice.fill")
+                        }
+                        .controlSize(.large)
+                        .help("Tirer un autre casque pour cet écran et une saveur pour Pop ou Poupou")
+                    }
                     Button {
                         store.paused.toggle()
                         store.notifyConfig()
@@ -774,7 +811,7 @@ struct SettingsView: View {
     @ViewBuilder private var characters: some View {
         screenControl
         HStack(spacing: 12) {
-            ForEach(models, id: \.self) { id in
+            ForEach(WallpaperSettingsStore.models, id: \.self) { id in
                 let selected = id == model
                 Button { choose(id) } label: {
                     VStack(spacing: 0) {

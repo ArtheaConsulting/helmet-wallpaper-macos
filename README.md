@@ -33,6 +33,8 @@ L’app vérifie chaque jour la dernière version stable sur GitHub. Quand une m
 
 La fenêtre redimensionnable regroupe les réglages en six rubriques. Dans **Personnages**, choisissez un écran, puis un casque. Les couleurs de Poupou et de Pop se règlent sous les portraits. Le sélecteur d’écran de la rubrique **Audio et basses** permet de personnaliser l’égaliseur.
 
+**Surprise !** tire un casque différent pour l’écran choisi et lui donne une nouvelle saveur si c’est Pop ou Poupou. Le tirage évite aussi les casques déjà affichés sur les autres écrans quand c’est possible. Dans la barre des menus, **Surprise !** agit sur l’écran principal.
+
 ![Les réglages des personnages](docs/screenshots/settings.png)
 
 ## Fonctionnalités principales
@@ -99,6 +101,7 @@ open HelmetWallpaper.app
 ```bash
 ./Tests/run.sh
 ./Tests/run.sh --bench
+./Tests/surprise.sh
 ```
 
 Les tests injectent des signaux synthétiques à 44,1, 48 et 96 kHz dans le moteur audio sans ouvrir le micro. Le banc de mesure chronomètre le traitement hors ligne à 48 kHz, de l’entrée du tampon à la lecture des résultats, sans capture ni rendu 3D.
@@ -114,7 +117,7 @@ Les tests injectent des signaux synthétiques à 44,1, 48 et 96 kHz dans le mote
 
 La publication officielle nécessite Xcode connecté à l’équipe Apple Developer, la clé privée Sparkle du projet dans le trousseau du Mac de publication et GitHub CLI connecté au dépôt. La compilation locale suffit pour développer.
 
-1. Augmentez `CFBundleShortVersionString` et `CFBundleVersion` dans `App/Resources/Info.plist`. Sparkle compare le second, un entier strictement croissant.
+1. Augmentez `CFBundleShortVersionString` et `CFBundleVersion` dans `App/Resources/Info.plist`. Sparkle compare le second, un entier strictement croissant. Pour afficher les nouveautés dans la fenêtre de mise à jour, ajoutez un texte dans `App/ReleaseNotes/VERSION.txt` (par exemple `1.3.1.txt`).
 2. Publiez le code sur `main` et récupérez les tags avec `git fetch --tags`.
 3. Sur le Mac de publication, exécutez la commande suivante avec l’identifiant de votre équipe.
 

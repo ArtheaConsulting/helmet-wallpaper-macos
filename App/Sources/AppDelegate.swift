@@ -271,6 +271,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let popItem = makeItem("Pop (Féminin)", action: #selector(selectHelmetPop))
         popItem.state = (config.helmetModel == "pop") ? .on : .off
         menu.addItem(popItem)
+        let surprise = makeItem("Surprise !", action: #selector(surpriseHelmet))
+        surprise.image = NSImage(systemSymbolName: "dice.fill", accessibilityDescription: nil)
+        surprise.toolTip = "Changer le casque de l’écran principal au hasard"
+        menu.addItem(surprise)
 
         // Sugar Pop Run flavor submenu (for Poupou & Pop!)
         let flavorRoot = NSMenuItem(title: "Saveurs Poupou & Pop", action: nil, keyEquivalent: "")
@@ -350,6 +354,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: - Actions
     @objc private func openSettings() {
         settingsController.show()
+    }
+
+    @objc private func surpriseHelmet() {
+        settingsStore.surprise(on: nil)
     }
 
     @objc private func selectHelmetDJ() {

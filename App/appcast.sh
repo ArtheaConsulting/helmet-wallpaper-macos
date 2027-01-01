@@ -21,6 +21,18 @@ fi
 sign=("$tmp/bin/sign_update" --account "$account")
 signature=$("${sign[@]}" -p HelmetWallpaper.dmg)
 "${sign[@]}" --verify HelmetWallpaper.dmg "$signature"
+# Include release notes in the signed feed so Sparkle can show them offline.
+description=""
+notes="App/ReleaseNotes/$version.txt"
+if [[ -s "$notes" ]]; then
+    description=$(python3 - "$notes" <<'PYNOTES'
+import html, pathlib, sys
+text = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").strip()
+body = "".join("<p>" + html.escape(p) + "</p>" for p in text.split("\n\n"))
+print("<description><![CDATA[" + body + "]]></description>")
+PYNOTES
+    )
+fi
 cat > "$tmp/appcast.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
@@ -30,6 +42,7 @@ cat > "$tmp/appcast.xml" <<XML
     <language>fr</language>
     <item>
       <title>Helmet Wallpaper $version</title>
+      $description
       <link>$base/releases/tag/v$version</link>
       <pubDate>$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')</pubDate>
       <sparkle:version>$build</sparkle:version>
