@@ -156,6 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if defaults.object(forKey: "shockwaveIntensity") != nil { config.shockwaveIntensity = defaults.double(forKey: "shockwaveIntensity") }
         if defaults.object(forKey: "shockwaveSoftness") != nil { config.shockwaveSoftness = defaults.double(forKey: "shockwaveSoftness") }
         if defaults.object(forKey: "audioSensitivity") != nil { config.audioSensitivity = defaults.double(forKey: "audioSensitivity") }
+        if defaults.object(forKey: "bassNodEnabled") != nil { config.bassNodEnabled = defaults.bool(forKey: "bassNodEnabled") }
         if defaults.object(forKey: "livingExpressions") != nil { config.livingExpressions = defaults.bool(forKey: "livingExpressions") }
         if defaults.object(forKey: "dropExpressions") != nil { config.dropExpressions = defaults.bool(forKey: "dropExpressions") }
         if defaults.object(forKey: "dropTextEnabled") != nil { config.dropTextEnabled = defaults.bool(forKey: "dropTextEnabled") }
@@ -205,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         defaults.set(config.shockwaveIntensity, forKey: "shockwaveIntensity")
         defaults.set(config.shockwaveSoftness, forKey: "shockwaveSoftness")
         defaults.set(config.audioSensitivity, forKey: "audioSensitivity")
+        defaults.set(config.bassNodEnabled, forKey: "bassNodEnabled")
         defaults.set(config.livingExpressions, forKey: "livingExpressions")
         defaults.set(config.dropExpressions, forKey: "dropExpressions")
         defaults.set(config.dropTextEnabled, forKey: "dropTextEnabled")

@@ -25,6 +25,7 @@ struct WallpaperConfig {
     var shockwaveIntensity: Double = 1.0  // 0.00 .. 1.50 (ear bass shockwave opacity/power)
     var shockwaveSoftness: Double = 0.0   // 0.00 (Net) .. 1.00 (Diffus / Voluptueux)
     var audioSensitivity: Double = 0.70   // 0.10 .. 2.00
+    var bassNodEnabled = true
     var livingExpressions: Bool = true    // Rare natural winks in idle
     var dropExpressions: Bool = true      // Character expressions and signature messages
     var dropTextEnabled: Bool = true      // Beat-synced "DROP" -> "THE" -> "BASS" LED typography on exceptional drops
@@ -255,6 +256,7 @@ final class HelmetSceneRenderer {
     private var silenceTimer: Double = 99
     private var kickEnergy: Double = 0
     private var earBassPulse: Double = 0
+    private var bassNod = BassNod()
     private var lastConsumedKickSeq: UInt64 = 0
 
     private(set) var isHighActivity = true
@@ -1620,6 +1622,7 @@ final class HelmetSceneRenderer {
     func triggerBoot() {
         isResting = false
         reaction.stop()
+        bassNod = BassNod()
         bootActive = true
         bootTime = 0
         blinkAmount = 0
@@ -1817,7 +1820,9 @@ final class HelmetSceneRenderer {
         headRoll += (targetRoll - headRoll) * min(1.0, dt * 6.0)
 
         let gesture = reaction.headOffset()
-        helmetNode.eulerAngles = SCNVector3(CGFloat(headPitch + hm * gesture.pitch), CGFloat(headYaw),
+        let nod = bassNod.advance(dt: dt, motion: hm)
+        let pitch = headPitch + hm * gesture.pitch + nod * (reaction.active ? 1 - reaction.envelope : 1)
+        helmetNode.eulerAngles = SCNVector3(CGFloat(pitch), CGFloat(headYaw),
                                            CGFloat(headRoll + hm * gesture.roll))
 
         // Real 2-link physical spring-pendulum hair simulation (C1-smooth low-pass dynamics — zero equalizer stutter!)
@@ -2085,6 +2090,10 @@ final class HelmetSceneRenderer {
         let targetEarBass = min(1.0, subLinScaled * 0.75 + kickEnergy * 0.88)
         let earRate = targetEarBass > earBassPulse ? 38.0 : 12.0
         earBassPulse += (targetEarBass - earBassPulse) * min(1.0, dt * earRate)
+        // Sample the music-only envelope, before adding charge or drop lighting.
+        bassNod.hear(halo: earBassPulse, kick: firedKick ? Double(kickStrength) : 0,
+                     beat: beatIntervalEst, enabled: audioFresh && config.bassNodEnabled && hm > 0
+                         && !bootActive && !chargeActive && !reaction.active)
 
         let targetAct = (!bootActive && (hasAudio || silenceTimer < 0.9)) ? 1.0 : 0.0
         eqActivity += (targetAct - eqActivity) * min(1.0, dt * (targetAct > eqActivity ? 8.0 : 2.6))
@@ -2210,7 +2219,7 @@ final class HelmetSceneRenderer {
             lastUniformThemeMix = chargeThemeMix
         }
 
-        isHighActivity = bootActive || chargeActive || reaction.active || flavorMorphProgress < 1.0 || anyShockActive || isWinking || duoGlanceActive || eqActivity > 0.02 || hairBassSmooth > 0.02 || idleSincePointer < 0.65 || isBlinking || abs(gazeVelX) > 0.04 || abs(headYawVel) > 0.02 || abs(hairBendVelX) > 0.015 || abs(hairWhipVelX) > 0.015
+        isHighActivity = bootActive || chargeActive || bassNod.active || reaction.active || flavorMorphProgress < 1.0 || anyShockActive || isWinking || duoGlanceActive || eqActivity > 0.02 || hairBassSmooth > 0.02 || idleSincePointer < 0.65 || isBlinking || abs(gazeVelX) > 0.04 || abs(headYawVel) > 0.02 || abs(hairBendVelX) > 0.015 || abs(hairWhipVelX) > 0.015
 
         // True event-driven GPU sleep: once springs, eyes, hair, and audio settle completely, pause CADisplayLink (0% GPU!)
         // until mouse moves, music plays, or an autonomous blink / glance / wink triggers!

@@ -315,6 +315,7 @@ struct CustomWallpaperPreset: Identifiable, Codable, Equatable {
     var shockwaveIntensity: Double
     var shockwaveSoftness: Double
     var audioSensitivity: Double
+    var bassNodEnabled: Bool? = nil  // Absent in older saved presets.
     var livingExpressions: Bool
     var dropExpressions: Bool
     var dropTextEnabled: Bool?  // Optional for presets saved with 1.0

@@ -1,0 +1,3 @@
+Les quatre casques hochent doucement la tête sur les basses qui font pulser les oreilles. Le mouvement revient en douceur et laisse la place aux animations de drop.
+
+Pour ajuster le geste, ouvrez Réglages → Mouvements. Le curseur « Rotation de la tête » règle son amplitude. Vous pouvez aussi désactiver « Hochement sur les basses » sans toucher au halo.

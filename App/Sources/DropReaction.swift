@@ -112,3 +112,37 @@ struct DropReaction {
         }
     }
 }
+
+/// A single, non-accumulating pitch accent on a confirmed low-frequency attack.
+struct BassNod {
+    private var age = 0.0
+    private var duration = 0.0
+    private var amplitude = 0.0
+    var active: Bool { age < duration }
+
+    private var haloArmed = true
+
+    mutating func hear(halo: Double, kick: Double, beat: Double, enabled: Bool) {
+        // A rising ear halo can also come from a rounded bass note without a sharp kick.
+        // Wait for a real valley before allowing another such note. A held bass never loops.
+        if halo < 0.22 { haloArmed = true }
+        let rising = haloArmed && halo >= 0.52
+        if rising || kick > 0 { haloArmed = false }
+        guard enabled, !active, rising || kick > 0.32 else { return }
+        let strength = max(kick, rising ? min(0.70, halo) : 0)
+        age = 0
+        duration = min(0.355, max(0.275, beat * 0.73))
+        let impact = min(1, (strength - 0.32) / 0.68)
+        amplitude = (2.4 * .pi / 180) * impact
+    }
+
+    mutating func advance(dt: Double, motion: Double) -> Double {
+        guard active else { return 0 }
+        age += dt
+        guard active else { return 0 }
+        // Ease in, then ease out more slowly. Zero slope at each join.
+        let attack = duration * 0.28
+        let t = age < attack ? age / attack : (duration - age) / (duration - attack)
+        return amplitude * min(1, max(0, motion * 1.65)) * t * t * (3 - 2 * t)
+    }
+}
