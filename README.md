@@ -8,7 +8,7 @@ Fond d'écran animé **3D natif SceneKit + Metal** pour macOS (Apple Silicon), r
   <img src="docs/screenshots/pop.png" width="32%" alt="Pop Framboise" />
 </p>
 <p align="center">
-  <img src="docs/screenshots/drop_the_bass.png" width="48%" alt="DROP THE BASS sur drop majeur" />
+  <img src="docs/screenshots/drop_the_bass.png" width="48%" alt="DROP THE BASS sur un drop exceptionnel" />
 </p>
 
 ---
@@ -19,7 +19,7 @@ Fond d'écran animé **3D natif SceneKit + Metal** pour macOS (Apple Silicon), r
 
 Sur un Mac Apple Silicon équipé de macOS 14.2 ou ultérieur, ouvrez le DMG et glissez **HelmetWallpaper** dans **Applications**. L’app se pilote depuis la barre des menus.
 
-La version 1.1.0 porte une signature ad hoc et n’est pas notariée par Apple. macOS peut bloquer son ouverture.
+La version 1.2.2 porte une signature ad hoc et n’est pas notariée par Apple. macOS peut bloquer son ouverture.
 
 ## Réglages
 
@@ -38,7 +38,24 @@ La fenêtre redimensionnable regroupe les réglages en six rubriques. Dans **Per
 - **Capture audio système native macOS 14.2+** via CoreAudio Process Tap (aucun driver BlackHole/Loopback nécessaire) ou micro.
 - **FFT 2048 points (`vDSP`) sur 64 bandes logarithmiques** (`35 Hz → 16 kHz`) avec compensation de pente spectrale pour distinguer nettement basses, voix, synthés et cymbales.
 - **Ondes de choc 3D sur les oreilles** pilotées par les attaques de graves (environ 36–95 Hz). La détection compare leur énergie à celle du reste du spectre sur plusieurs fenêtres. La texture est réglable de *Net / Laser* à *Diffus / Voluptueux*.
-- **Détection adaptative des drops**. Après un passage où les graves sont en retrait, leur retour doit durer au moins 60 ms pour déclencher une réaction. Les retours marqués affichent **`DROP` → `THE` → `BASS`** et les transitions plus modérées peuvent déclencher `♥` ou `> <`. La détection utilise la FFT existante et reste indépendante de la sensibilité visuelle.
+- **Détection adaptative des drops**. Le détecteur suit les graves (environ 36–95 Hz) et leur composante la plus profonde. Il compare les 105 dernières millisecondes aux secondes précédentes, indépendamment de la sensibilité visuelle. Tous les écrans partagent la même analyse audio.
+
+### Réactions des casques
+
+Dans **Réglages → Audio → Drops**, les trois boutons d’aperçu permettent d’essayer les animations sans musique. Les aperçus manuels ne modifient pas les seuils de détection.
+
+| Casque | Expression et mouvement | Messages en alternance |
+|---|---|---|
+| DJ | Chevrons, bref décalage des LED et coup de tête | BASS · BOOM · MAX |
+| Chanteuse | Cœurs qui battent et balancement de la tête | YEAH · OH! · HEY! |
+| Poupou | Étoiles qui rebondissent en alternance | POP! · WOW · YAY! |
+| Pop | Étoiles rebondissantes et tête qui se balance | HYPE · KICK · OMG |
+
+![Pop affiche ses étoiles puis le message KICK](docs/screenshots/pop-drops.png)
+
+Un retour modéré des graves anime les yeux pendant deux temps. Sur un gros drop, chaque casque joue une séquence de quatre temps avec son propre message. Les mouvements respectent le réglage de rotation de la tête. Les ondes suivent toujours les impacts de basses.
+
+**« DROP THE BASS »** est réservé aux drops exceptionnels. Sur une attaque déjà confirmée, les graves doivent représenter au moins 70 % de la puissance du mix et atteindre trois fois la puissance moyenne du mix précédent. La phrase ne peut revenir qu’après 45 secondes d’analyse audio. Les autres gros drops restent espacés d’au moins huit secondes. Si vous désactivez la phrase, le casque conserve sa réaction personnelle tant que les expressions sont activées.
 
 ### Multi-écrans, ProMotion & Ultra-basse consommation
 - **1 personnage, 1 saveur et 1 style d'equalizer distincts par écran** + **Mode Duo complice** (les personnages sur deux écrans se jettent des regards et des clins d'œil).
@@ -111,6 +128,7 @@ App/
 │   ├── HelmetSceneRenderer.swift    # Moteur 3D PBR SceneKit/Metal, shaders, matrice LED, physique cheveux
 │   ├── AudioCaptureEngine.swift     # CoreAudio Process Tap, FFT vDSP et détection des kicks
 │   ├── DropDetector.swift           # Analyse du retour des basses commune à tous les écrans
+│   ├── DropReaction.swift           # Expressions, messages et gestes synchronisés par casque
 │   ├── SugarPopFlavors.swift        # 10 palettes Sugar Pop Run & interpolation GPU
 │   ├── SettingsView.swift           # Interface SwiftUI de réglages & presets personnalisés
 │   ├── CharacterIcons.swift         # Icônes vectorielles dynamiques barre des menus

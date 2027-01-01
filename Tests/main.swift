@@ -48,8 +48,23 @@ let probes: [Probe] = [
         if t >= 8 { return groove(t) }
         return intro(t) + ((7.7..<7.72).contains(t) ? 0.48 * tone(t, 60) : 0)
     },
-    Probe(name: "high kick", seconds: 10, expected: [8]) { t in
+    // 118 Hz alone used to count as a drop. Only the deeper return should qualify.
+    Probe(name: "upper kick alone", seconds: 10, expected: []) { t in
         intro(t) + (t >= 8 ? 0.5 * tone(t, 118) : 0)
+    },
+    Probe(name: "upper kick with a deep fundamental", seconds: 10, expected: [8]) { t in
+        intro(t) + (t >= 8 ? 0.22 * tone(t, 118) + 0.55 * tone(t, 52) : 0)
+    },
+    Probe(name: "brief bass fill under the mix", seconds: 10, expected: []) { t in
+        intro(t) + ((8..<8.13).contains(t) ? 0.15 * tone(t, 65) : 0)
+    },
+    Probe(name: "deep return during continuous bass", seconds: 11, expected: [8]) { t in
+        let frequency: Double = (6.2..<8).contains(t) ? 85 : 48
+        return mids(t) + 0.39 * tone(t, frequency)
+    },
+    Probe(name: "steady deep bass with accents", seconds: 14, expected: []) { t in
+        let pulse = t.truncatingRemainder(dividingBy: 0.4)
+        return mids(t) + (0.25 + 0.28 * exp(-pulse * 22)) * tone(t, 48)
     },
     Probe(name: "two returns", seconds: 20, expected: [8, 17]) { t in
         t < 8 ? intro(t) : ((13..<17).contains(t) ? mids(t) : groove(t))
@@ -79,7 +94,7 @@ func stream(_ samples: [Float], rate: Int, block: Int = 512) -> [(Double, Bool)]
             fft.ingestMonoSamples(buf.baseAddress! + offset, count: count)
             let snap = fft.snapshot()
             if let drop = snap.drop, drop.id != last {
-                events.append((Double(offset + count) / Double(rate), drop.kind == .major))
+                events.append((Double(offset + count) / Double(rate), drop.kind != .expression))
                 last = drop.id
             }
         }
@@ -118,4 +133,5 @@ for rate in [44100, 48000, 96000] {
 }
 print("\(total - failed)/\(total) cases passed")
 let earFailures = checkEars()
+checkReactions()
 exit(failed == 0 && earFailures == 0 ? 0 : 1)

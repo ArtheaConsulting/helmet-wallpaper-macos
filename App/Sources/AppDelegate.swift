@@ -124,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settingsStore.onTriggerBlink = { [weak self] in self?.wallpaperManager.triggerBlink() }
         settingsStore.onTriggerFocus = { [weak self] in self?.wallpaperManager.triggerFocus() }
         settingsStore.onTriggerWink = { [weak self] in self?.wallpaperManager.triggerWink() }
-        settingsStore.onTriggerSpecialExpression = { [weak self] in self?.wallpaperManager.triggerSpecialExpression() }
+        settingsStore.onPreviewDrop = { [weak self] kind in self?.wallpaperManager.previewDrop(kind) }
         settingsStore.onTriggerTestShockwave = { [weak self] in self?.wallpaperManager.triggerTestShockwave() }
         settingsStore.onTriggerTestCharge = { [weak self] in self?.wallpaperManager.triggerChargeAnimation() }
     }
@@ -297,6 +297,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(makeItem("⚡ Rejouer Boot-up", action: #selector(actionBoot), key: "b"))
         menu.addItem(makeItem("😉 Clin d’œil", action: #selector(actionWink)))
+        menu.addItem(makeItem("🎭 Tester la réaction du casque", action: #selector(actionReaction)))
         menu.addItem(makeItem("🔥 Tester « DROP THE BASS »", action: #selector(actionSpecialExpr)))
         let dropTextItem = makeItem("Texte « DROP THE BASS » auto", action: #selector(toggleDropText))
         dropTextItem.state = config.dropTextEnabled ? .on : .off
@@ -382,7 +383,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func actionBlink() { wallpaperManager.triggerBlink() }
     @objc private func actionFocus() { wallpaperManager.triggerFocus() }
     @objc private func actionWink() { wallpaperManager.triggerWink() }
-    @objc private func actionSpecialExpr() { wallpaperManager.triggerSpecialExpression() }
+    @objc private func actionReaction() { wallpaperManager.previewDrop(.major) }
+    @objc private func actionSpecialExpr() { wallpaperManager.previewDrop(.exceptional) }
     @objc private func toggleDropText() {
         settingsStore.dropTextEnabled.toggle()
         settingsStore.notifyConfig()

@@ -26,8 +26,8 @@ struct WallpaperConfig {
     var shockwaveSoftness: Double = 0.0   // 0.00 (Net) .. 1.00 (Diffus / Voluptueux)
     var audioSensitivity: Double = 0.70   // 0.10 .. 2.00
     var livingExpressions: Bool = true    // Rare natural winks in idle
-    var dropExpressions: Bool = true      // Joyful LED hearts / energy chevrons on big musical drops
-    var dropTextEnabled: Bool = true      // Beat-synced "DROP" -> "THE" -> "BASS" LED typography on major festival drops
+    var dropExpressions: Bool = true      // Character expressions and signature messages
+    var dropTextEnabled: Bool = true      // Beat-synced "DROP" -> "THE" -> "BASS" LED typography on exceptional drops
     var duoMode: Bool = true              // Multi-screen characters glance at each other in idle
     var autoBatteryEco: Bool = true       // Auto 30fps + MSAA 2x on MacBook battery / Low Power Mode
     var autoNightMode: Bool = false       // Gently softens LEDs & bloom in late evening (21:30 - 07:00)
@@ -132,17 +132,20 @@ final class HelmetSceneRenderer {
     private var visorBounceLight: SCNLight?
 
     // Zero-allocation high-res GPU MTLTexture buffers (512x256 crisp diodes + 128x64 silky glass reflection)
-    private let texW = 512
-    private let texH = 256
+    private static let visorWidth = 512
+    private static let visorHeight = 256
+    private let texW = HelmetSceneRenderer.visorWidth
+    private let texH = HelmetSceneRenderer.visorHeight
     private let reflW = 128
     private let reflH = 64
     private let ledColorSpace = CGColorSpaceCreateDeviceRGB()
     private var ledTexture: MTLTexture?
     private var reflTexture: MTLTexture?
     private var ledPixels: [UInt8] = []
-    private var ledBaseBlue: [UInt8] = []
-    private var ledBasePink: [UInt8] = []
-    private var ledBaseRed: [UInt8] = []
+    // Immutable backgrounds are shared across displays and built only for colors in use.
+    private static let ledBaseBlue = visorBackground(0, 1, 3)
+    private static let ledBasePink = visorBackground(3, 0, 2)
+    private static let ledBaseRed = visorBackground(2, 0, 0)
     private var reflPixels: [UInt8] = []
 
     // Real 2-link damped spring-pendulum physics for Singer ponytail (drives Metal GPU vertex bending!)
@@ -228,17 +231,7 @@ final class HelmetSceneRenderer {
     private static var sharedStudioHDR: NSImage?
     private static var sharedMeshCache: [String: [CachedH3D3Part]] = [:]
 
-    // Special Expressive Eyes (Hearts ♥ ♥ on Singer/Pop, Energy Chevrons on DJ/Poupou)
-    private var specialExprTimer: Double = 0
-    private var specialExprDuration: Double = 1.85
-    private var specialExprMix: Double = 0
-
-    // Major-Drop Beat-Synced LED Text Sequence: "DROP" -> "THE" -> "BASS"
-    private var dropTextActive: Bool = false
-    private var dropTextStep: Int = 0           // 0 = "DROP", 1 = "THE", 2 = "BASS"
-    private var dropTextStepAge: Double = 0.0
-    private var dropTextPulse: Double = 0.0
-    private var dropTextFadeOut: Double = 0.0   // 0..1 smooth exit after final "BASS" hold
+    private var reaction = DropReaction()
     private var lastConsumedDropID: UInt64 = 0
     private var lastKickStamp: Double = -10.0
     private var beatIntervalEst: Double = 0.468 // ~128 BPM default; adapts live to song kick tempo (92..171 BPM)!
@@ -291,33 +284,30 @@ final class HelmetSceneRenderer {
     private var lastLedModel: String = ""
 
     init(initialModel: String = "dj") {
+        _ = Self.messageDots // Build the shared LED layouts before the first live drop.
         setupLedContexts()
         setupScene()
         loadHelmetMesh(model: initialModel)
         triggerBoot()
     }
 
-    private func setupLedContexts() {
-        ledPixels   = [UInt8](repeating: 0, count: texW * texH * 4)
-        ledBaseBlue = [UInt8](repeating: 0, count: texW * texH * 4)
-        ledBasePink = [UInt8](repeating: 0, count: texW * texH * 4)
-        ledBaseRed  = [UInt8](repeating: 0, count: texW * texH * 4)
-        reflPixels  = [UInt8](repeating: 0, count: reflW * reflH * 4)
-
-        // Pre-bake whisper-subtle unlit micro-LED substrate once (copied via single memcpy per frame!)
-        for y in 0..<texH {
-            for x in 0..<texW {
-                let idx = (y * texW + x) * 4
-                ledBaseBlue[idx + 3] = 255
-                ledBasePink[idx + 3] = 255
-                ledBaseRed[idx + 3]  = 255
-                if x >= 24 && x < texW - 24 && y >= 20 && y < texH - 20 && (x % 9 == 0) && (y % 9 == 0) {
-                    ledBaseBlue[idx + 0] = 0; ledBaseBlue[idx + 1] = 1; ledBaseBlue[idx + 2] = 3
-                    ledBasePink[idx + 0] = 3; ledBasePink[idx + 1] = 0; ledBasePink[idx + 2] = 2
-                    ledBaseRed[idx + 0]  = 2; ledBaseRed[idx + 1]  = 0; ledBaseRed[idx + 2]  = 0
-                }
+    private static func visorBackground(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> [UInt8] {
+        var pixels = [UInt8](repeating: 0, count: visorWidth * visorHeight * 4)
+        for i in stride(from: 3, to: pixels.count, by: 4) { pixels[i] = 255 }
+        for y in 20..<(visorHeight - 20) where y % 9 == 0 {
+            for x in 24..<(visorWidth - 24) where x % 9 == 0 {
+                let i = (y * visorWidth + x) * 4
+                pixels[i] = r
+                pixels[i + 1] = g
+                pixels[i + 2] = b
             }
         }
+        return pixels
+    }
+
+    private func setupLedContexts() {
+        ledPixels = [UInt8](repeating: 0, count: texW * texH * 4)
+        reflPixels = [UInt8](repeating: 0, count: reflW * reflH * 4)
 
         if let device = MTLCreateSystemDefaultDevice() {
             let desc1 = MTLTextureDescriptor.texture2DDescriptor(
@@ -702,6 +692,72 @@ final class HelmetSceneRenderer {
     }
 
     // MARK: - Load H3D3 Binary Mesh (DJ, Singer, Poupou DJ, or Pop, with Baked Raytraced Vertex AO!)
+    private static func parseMesh(_ data: Data) -> [CachedH3D3Part] {
+        var parsed: [CachedH3D3Part] = []
+        var i = 4
+        func readU32() -> Int {
+            defer { i += 4 }
+            return Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i, as: UInt32.self) })
+        }
+        func readF32() -> CGFloat {
+            CGFloat(Float(bitPattern: UInt32(readU32())))
+        }
+        while i + 32 <= data.count {
+            let numVerts = readU32()
+            let numTris  = readU32()
+            let matID    = readU32()
+            let r = readF32(), g = readF32(), b = readF32()
+            let metal = readF32(), rough = readF32()
+
+            let vertBytes = numVerts * 36 // pos3 + nrm3 + uv2 + ao1 = 9 floats = 36 bytes
+            let idxBytes  = numTris * 12
+            if i + vertBytes + idxBytes > data.count { break }
+
+            let vData = data.subdata(in: i ..< i + vertBytes); i += vertBytes
+            let iData = data.subdata(in: i ..< i + idxBytes)
+            i += idxBytes
+
+            // Pack per-vertex raytraced AO into UV channel 1 (u = ao, v = 0.5) for native SceneKit PBR ambientOcclusion!
+            var aoUV = [Float](repeating: 0.5, count: numVerts * 2)
+            vData.withUnsafeBytes { raw in
+                let floats = raw.bindMemory(to: Float.self)
+                for v in 0..<numVerts {
+                    aoUV[v * 2 + 0] = floats[v * 9 + 8]
+                    aoUV[v * 2 + 1] = 0.5
+                }
+            }
+            let aoUVData = aoUV.withUnsafeBytes { Data($0) }
+
+            let posSrc = SCNGeometrySource(
+                data: vData, semantic: .vertex, vectorCount: numVerts,
+                usesFloatComponents: true, componentsPerVector: 3,
+                bytesPerComponent: 4, dataOffset: 0, dataStride: 36
+            )
+            let nrmSrc = SCNGeometrySource(
+                data: vData, semantic: .normal, vectorCount: numVerts,
+                usesFloatComponents: true, componentsPerVector: 3,
+                bytesPerComponent: 4, dataOffset: 12, dataStride: 36
+            )
+            let uv0Src = SCNGeometrySource(
+                data: vData, semantic: .texcoord, vectorCount: numVerts,
+                usesFloatComponents: true, componentsPerVector: 2,
+                bytesPerComponent: 4, dataOffset: 24, dataStride: 36
+            )
+            let uv1Src = SCNGeometrySource(
+                data: aoUVData, semantic: .texcoord, vectorCount: numVerts,
+                usesFloatComponents: true, componentsPerVector: 2,
+                bytesPerComponent: 4, dataOffset: 0, dataStride: 8
+            )
+            let elem = SCNGeometryElement(
+                data: iData, primitiveType: .triangles,
+                primitiveCount: numTris, bytesPerIndex: 4
+            )
+            parsed.append(CachedH3D3Part(matID: matID, r: r, g: g, b: b, metal: metal, rough: rough,
+                                         sources: [posSrc, nrmSrc, uv0Src, uv1Src], element: elem))
+        }
+        return parsed
+    }
+
     private func loadHelmetMesh(model: String) {
         let targetModel: String
         let resourceName: String
@@ -718,10 +774,16 @@ final class HelmetSceneRenderer {
             targetModel = "dj"
             resourceName = "Helmet3D"
         }
-        guard let url = Bundle.main.url(forResource: resourceName, withExtension: "bin") ?? Bundle.main.url(forResource: "Helmet3D", withExtension: "bin"),
-              let data = try? Data(contentsOf: url),
-              data.starts(with: Data("H3D3".utf8)) else {
-            return
+        let cachedParts: [CachedH3D3Part]
+        if let existing = Self.sharedMeshCache[targetModel] {
+            cachedParts = existing
+        } else {
+            guard let url = Bundle.main.url(forResource: resourceName, withExtension: "bin")
+                    ?? Bundle.main.url(forResource: "Helmet3D", withExtension: "bin"),
+                  let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+                  data.starts(with: Data("H3D3".utf8)) else { return }
+            cachedParts = Self.parseMesh(data)
+            Self.sharedMeshCache[targetModel] = cachedParts
         }
 
         // Clear any previously loaded helmet geometry cleanly
@@ -804,76 +866,6 @@ final class HelmetSceneRenderer {
 
         func linearColor(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> NSColor {
             NSColor(cgColor: CGColor(colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!, components: [r, g, b, 1])!)!
-        }
-
-        // Parse and cache read-only vertex/index SCNGeometrySource buffers ONCE per character (shared across monitors!)
-        let cachedParts: [CachedH3D3Part]
-        if let existing = Self.sharedMeshCache[targetModel] {
-            cachedParts = existing
-        } else {
-            var parsed: [CachedH3D3Part] = []
-            var i = 4
-            func readU32() -> Int {
-                defer { i += 4 }
-                return Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: i, as: UInt32.self) })
-            }
-            func readF32() -> CGFloat {
-                CGFloat(Float(bitPattern: UInt32(readU32())))
-            }
-            while i + 32 <= data.count {
-                let numVerts = readU32()
-                let numTris  = readU32()
-                let matID    = readU32()
-                let r = readF32(), g = readF32(), b = readF32()
-                let metal = readF32(), rough = readF32()
-
-                let vertBytes = numVerts * 36 // pos3 + nrm3 + uv2 + ao1 = 9 floats = 36 bytes
-                let idxBytes  = numTris * 12
-                if i + vertBytes + idxBytes > data.count { break }
-
-                let vData = data.subdata(in: i ..< i + vertBytes); i += vertBytes
-                let iData = data.subdata(in: i ..< i + idxBytes);  i += idxBytes
-
-                // Pack per-vertex raytraced AO into UV channel 1 (u = ao, v = 0.5) for native SceneKit PBR ambientOcclusion!
-                var aoUV = [Float](repeating: 0.5, count: numVerts * 2)
-                vData.withUnsafeBytes { raw in
-                    let floats = raw.bindMemory(to: Float.self)
-                    for v in 0..<numVerts {
-                        aoUV[v * 2 + 0] = floats[v * 9 + 8]
-                        aoUV[v * 2 + 1] = 0.5
-                    }
-                }
-                let aoUVData = aoUV.withUnsafeBytes { Data($0) }
-
-                let posSrc = SCNGeometrySource(
-                    data: vData, semantic: .vertex, vectorCount: numVerts,
-                    usesFloatComponents: true, componentsPerVector: 3,
-                    bytesPerComponent: 4, dataOffset: 0, dataStride: 36
-                )
-                let nrmSrc = SCNGeometrySource(
-                    data: vData, semantic: .normal, vectorCount: numVerts,
-                    usesFloatComponents: true, componentsPerVector: 3,
-                    bytesPerComponent: 4, dataOffset: 12, dataStride: 36
-                )
-                let uv0Src = SCNGeometrySource(
-                    data: vData, semantic: .texcoord, vectorCount: numVerts,
-                    usesFloatComponents: true, componentsPerVector: 2,
-                    bytesPerComponent: 4, dataOffset: 24, dataStride: 36
-                )
-                let uv1Src = SCNGeometrySource(
-                    data: aoUVData, semantic: .texcoord, vectorCount: numVerts,
-                    usesFloatComponents: true, componentsPerVector: 2,
-                    bytesPerComponent: 4, dataOffset: 0, dataStride: 8
-                )
-                let elem = SCNGeometryElement(
-                    data: iData, primitiveType: .triangles,
-                    primitiveCount: numTris, bytesPerIndex: 4
-                )
-                parsed.append(CachedH3D3Part(matID: matID, r: r, g: g, b: b, metal: metal, rough: rough,
-                                             sources: [posSrc, nrmSrc, uv0Src, uv1Src], element: elem))
-            }
-            Self.sharedMeshCache[targetModel] = parsed
-            cachedParts = parsed
         }
 
         for part in cachedParts {
@@ -1586,7 +1578,7 @@ final class HelmetSceneRenderer {
             }
             if config.livingExpressions {
                 nextAutoWink -= dt
-                if nextAutoWink <= 0 && !isBlinking && !isWinking && specialExprTimer <= 0 {
+                if nextAutoWink <= 0 && !isBlinking && !isWinking && !reaction.active {
                     triggerWink()
                     nextAutoWink = Double.random(in: 22.0...44.0)
                     shouldWake = true
@@ -1627,6 +1619,7 @@ final class HelmetSceneRenderer {
 
     func triggerBoot() {
         isResting = false
+        reaction.stop()
         bootActive = true
         bootTime = 0
         blinkAmount = 0
@@ -1659,28 +1652,21 @@ final class HelmetSceneRenderer {
         winkDuration = 0.42
     }
 
-    func triggerSpecialExpression(duration: Double = 1.85) {
-        guard !bootActive else { return }
+    func startReaction(_ kind: DropEvent.Kind, config: WallpaperConfig, preview: Bool = false) {
+        guard !bootActive && !chargeActive else { return }
         isResting = false
-        specialExprDuration = duration
-        specialExprTimer = duration
-    }
-
-    /// Triggers the beat-synced "DROP" -> "THE" -> "BASS" panoramic LED matrix sequence!
-    func triggerDropTheBass(config: WallpaperConfig, preview: Bool = false) {
-        guard !bootActive else { return }
-        isResting = false
-        dropTextActive = true
-        dropTextStep = 0
-        dropTextStepAge = 0.0
-        dropTextPulse = 1.0
-        dropTextFadeOut = 0.0
-        specialExprTimer = 0.0
-        specialExprMix = 0.0
         isWinking = false
-        winkAmount = 0.0
-        if preview && config.shockwaveIntensity > 0.01 {
-            spawnEarShockwave(power: 1.15, softness: config.shockwaveSoftness)
+        winkAmount = 0
+        reaction.start(kind, model: loadedModel, beat: beatIntervalEst, preview: preview)
+        guard config.shockwaveIntensity > 0.01 else { return }
+        if preview {
+            spawnEarShockwave(power: kind == .expression ? 0.68 : 1.15, softness: config.shockwaveSoftness)
+        } else if kind != .expression, !earShockwaves.isEmpty {
+            // Strengthen the existing kick, never synthesize an extra ear onset.
+            let i = (earShockNextIdx + earShockwaves.count - 1) % earShockwaves.count
+            if earShockwaves[i].active && earShockwaves[i].age < 0.32 {
+                earShockwaves[i].power = max(earShockwaves[i].power, kind == .exceptional ? 1.25 : 1.08)
+            }
         }
     }
 
@@ -1704,15 +1690,15 @@ final class HelmetSceneRenderer {
         chargeTime = 0.0
         chargeStyleIsTheme = (style == "theme")
         chargeWaveFired = false
-        specialExprTimer = 0.0
-        specialExprMix = 0.0
+        reaction.stop()
         isWinking = false
         winkAmount = 0.0
     }
 
     // MARK: - Main Frame Step
     func step(dt rawDt: Double, config: WallpaperConfig, audioBins: [Float], audioFresh: Bool,
-              kickSeq: UInt64 = 0, kickStrength: Float = 0, subBassLinear: Float = 0, drop: DropEvent? = nil) {
+              kickSeq: UInt64 = 0, kickStrength: Float = 0, subBassLinear: Float = 0,
+              preparingDrop: Bool = false, drop: DropEvent? = nil) {
         SCNTransaction.begin()
         SCNTransaction.disableActions = true
         defer { SCNTransaction.commit() }
@@ -1830,7 +1816,9 @@ final class HelmetSceneRenderer {
         let targetRoll = -headYaw * 0.18
         headRoll += (targetRoll - headRoll) * min(1.0, dt * 6.0)
 
-        helmetNode.eulerAngles = SCNVector3(CGFloat(headPitch), CGFloat(headYaw), CGFloat(headRoll))
+        let gesture = reaction.headOffset()
+        helmetNode.eulerAngles = SCNVector3(CGFloat(headPitch + hm * gesture.pitch), CGFloat(headYaw),
+                                           CGFloat(headRoll + hm * gesture.roll))
 
         // Real 2-link physical spring-pendulum hair simulation (C1-smooth low-pass dynamics — zero equalizer stutter!)
         if let hn = hairNode {
@@ -1893,7 +1881,8 @@ final class HelmetSceneRenderer {
             focusReleaseTimer -= dt
             if focusReleaseTimer <= 0 { focusTarget = 0 }
         }
-        let focusGoal = min(1.0, focusTarget + min(0.32, kickEnergy * 0.24))
+        let preparing = preparingDrop && audioFresh && config.dropExpressions && !reaction.active && !bootActive && !chargeActive
+        let focusGoal = min(1.0, focusTarget + min(0.32, kickEnergy * 0.24) + (preparing ? 0.62 : 0))
         focusAmount += (focusGoal - focusAmount) * min(1.0, dt * 6.5)
 
         if !bootActive {
@@ -1926,7 +1915,7 @@ final class HelmetSceneRenderer {
         // Living Micro-Expressions: rare playful asymmetric wink + Hearts / Energy burst on big drops!
         if !bootActive && config.livingExpressions {
             nextAutoWink -= dt
-            if nextAutoWink <= 0 && !isBlinking && !isWinking && specialExprTimer <= 0 && eqActivity < 0.25 {
+            if nextAutoWink <= 0 && !isBlinking && !isWinking && !reaction.active && eqActivity < 0.25 {
                 triggerWink()
                 nextAutoWink = Double.random(in: 22.0...44.0)
             }
@@ -1949,16 +1938,6 @@ final class HelmetSceneRenderer {
             }
         } else {
             winkAmount = 0
-        }
-
-        if specialExprTimer > 0 {
-            specialExprTimer = max(0.0, specialExprTimer - dt)
-            let p = specialExprTimer / max(0.1, specialExprDuration)
-            let fadeIn  = min(1.0, (1.0 - p) / 0.14)
-            let fadeOut = min(1.0, p / 0.22)
-            specialExprMix = min(fadeIn, fadeOut)
-        } else {
-            specialExprMix = 0
         }
 
         // 5. Audio FFT Processing (64 Logarithmic Musical Bands: 35 Hz -> 16 kHz + Audio-Rate Spectral Flux Kicks!)
@@ -2078,57 +2057,28 @@ final class HelmetSceneRenderer {
             lastKickStamp = time
         }
 
-        // Advance active "DROP" -> "THE" -> "BASS" sequence in rhythm with real bass kicks (with beat-grid fallback!)
-        if dropTextActive {
-            dropTextStepAge += dt
-            dropTextPulse *= exp(-dt * 8.0)
-            let beatDur = max(0.35, min(0.65, beatIntervalEst))
-            let minStepWait = max(0.28, beatDur * 0.62)
-
-            if dropTextStep < 2 {
-                // Step 0 ("DROP") -> Step 1 ("THE") -> Step 2 ("BASS") right on the next real kick (or beat fallback)
-                let advanceOnKick = firedKick && dropTextStepAge >= minStepWait
-                let advanceOnGrid = dropTextStepAge >= (hasAudio ? beatDur * 1.42 : beatDur)
-                if advanceOnKick || advanceOnGrid {
-                    dropTextStep += 1
-                    dropTextStepAge = 0.0
-                    dropTextPulse = 1.0
-                }
-            } else {
-                // Step 2 ("BASS"): pulse bright on any bass kicks while held, then fade smoothly back to live EQ!
-                if firedKick && dropTextStepAge >= 0.18 {
-                    dropTextPulse = max(dropTextPulse, 0.92)
-                }
-                let bassHoldDur = beatDur * 1.85
-                let fadeDur = 0.26
-                if dropTextStepAge >= bassHoldDur {
-                    dropTextFadeOut = min(1.0, (dropTextStepAge - bassHoldDur) / fadeDur)
-                    if dropTextFadeOut >= 1.0 {
-                        dropTextActive = false
-                        dropTextFadeOut = 0.0
-                    }
-                }
-            }
+        let wasReacting = reaction.active
+        if let kind = reaction.kind, !reaction.preview,
+           (kind == .exceptional ? !config.dropTextEnabled : !config.dropExpressions) {
+            reaction.stop()
         }
-
-        // Consume a confirmed transition once per screen, even if its first kick
-        // was in a previous frame. Visual gain only affects the ordinary pulses.
-        if audioFresh, let drop, drop.id != lastConsumedDropID {
-            lastConsumedDropID = drop.id
-            if !bootActive && !dropTextActive {
-                if drop.kind == .major && config.dropTextEnabled {
-                    triggerDropTheBass(config: config)
-                } else if config.dropExpressions {
-                    triggerSpecialExpression(duration: 1.80)
-                }
-            }
-        }
+        reaction.advance(dt: dt, kick: firedKick)
+        if wasReacting && !reaction.active { lastLedModel = "" } // Repaint even in silence.
 
         if firedKick {
             kickEnergy = min(1.20, max(kickEnergy, kickPower))
             if !bootActive && earShockCooldown <= 0 && config.shockwaveIntensity > 0.01 {
                 spawnEarShockwave(power: kickPower, softness: config.shockwaveSoftness)
                 earShockCooldown = 0.145
+            }
+        }
+        // Consume once per display. A major drop can replace a short expression,
+        // but music must never interrupt a manual preview.
+        if audioFresh, let drop, drop.id != lastConsumedDropID {
+            lastConsumedDropID = drop.id
+            if !reaction.preview, let kind = DropReaction.automatic(drop.kind,
+                    expressions: config.dropExpressions, text: config.dropTextEnabled) {
+                startReaction(kind, config: config)
             }
         }
         kickEnergy *= exp(-dt * 10.5)
@@ -2260,7 +2210,7 @@ final class HelmetSceneRenderer {
             lastUniformThemeMix = chargeThemeMix
         }
 
-        isHighActivity = bootActive || chargeActive || dropTextActive || flavorMorphProgress < 1.0 || anyShockActive || isWinking || specialExprTimer > 0 || duoGlanceActive || eqActivity > 0.02 || hairBassSmooth > 0.02 || idleSincePointer < 0.65 || isBlinking || abs(gazeVelX) > 0.04 || abs(headYawVel) > 0.02 || abs(hairBendVelX) > 0.015 || abs(hairWhipVelX) > 0.015
+        isHighActivity = bootActive || chargeActive || reaction.active || flavorMorphProgress < 1.0 || anyShockActive || isWinking || duoGlanceActive || eqActivity > 0.02 || hairBassSmooth > 0.02 || idleSincePointer < 0.65 || isBlinking || abs(gazeVelX) > 0.04 || abs(headYawVel) > 0.02 || abs(hairBendVelX) > 0.015 || abs(hairWhipVelX) > 0.015
 
         // True event-driven GPU sleep: once springs, eyes, hair, and audio settle completely, pause CADisplayLink (0% GPU!)
         // until mouse moves, music plays, or an autonomous blink / glance / wink triggers!
@@ -2282,7 +2232,8 @@ final class HelmetSceneRenderer {
             && focusReleaseTimer <= 0
 
         // 6. Update GPU Ear Rings, Studio Rims, Ambient Halo & Flavor Uniforms (skip redundant SceneKit mutations!)
-        let bassSwell = min(1.0, earBassPulse)
+        let accent = reaction.active && reaction.kind != .expression ? 0.34 * reaction.pulse : 0
+        let bassSwell = min(1.0, earBassPulse + accent)
         let idleRing = 0.78 + 0.05 * sin(time * 1.6)
         let ringGain = earPower * (idleRing + bassSwell * 0.78 + chargePulseBoost * 0.65) * (0.78 + 0.22 * nightDim)
         let ringTemp = min(1.0, bassSwell + chargePulseBoost)
@@ -2389,7 +2340,7 @@ final class HelmetSceneRenderer {
 
         // 7. Render BOTH Recessed Crisp LED Matrix (512x256) AND Soft Curved-Glass Internal Reflection (128x64)!
         // Dirty-check: skip redundant 512KB CPU raster + Metal upload when eyes & audio are completely calm!
-        let activeLedMotion = bootActive || chargeActive || dropTextActive || eqActivity > 0.004 || specialExprMix > 0.004 || flavorMorphProgress < 1.0
+        let activeLedMotion = bootActive || chargeActive || reaction.active || eqActivity > 0.004 || flavorMorphProgress < 1.0
         let ledDirty = activeLedMotion
             || loadedModel != lastLedModel
             || isRed != lastLedRed
@@ -2414,8 +2365,8 @@ final class HelmetSceneRenderer {
             lastLedRed = isRed
             lastLedFlavorID = activeVisualFlavor.id
             lastLedModel = loadedModel
-            if dropTextActive && !bootActive {
-                renderDropTextVisorTextures(config: config, activeFlavor: activeVisualFlavor, isRed: isRed, nightDim: nightDim)
+            if reaction.active && !bootActive {
+                renderReactionVisor(config: config, activeFlavor: activeVisualFlavor, isRed: isRed, nightDim: nightDim)
             } else if loadedModel == "pop" {
                 renderPopVisorTextures(config: config, activeFlavor: activeVisualFlavor, eyeSweep: eyeSweep, bootSurge: bootSurge, isRed: isRed, nightDim: nightDim)
             } else if isSinger {
@@ -2426,104 +2377,64 @@ final class HelmetSceneRenderer {
         }
     }
 
-    // MARK: - Major-Drop Beat-Synced LED Typography ("DROP" -> "THE" -> "BASS") for ALL 4 Helmets!
-    private static let dropGlyphs: [Character: [String]] = [
-        "D": [
-            "####.",
-            "#...#",
-            "#...#",
-            "#...#",
-            "#...#",
-            "#...#",
-            "####."
-        ],
-        "R": [
-            "####.",
-            "#...#",
-            "#...#",
-            "####.",
-            "#.#..",
-            "#..#.",
-            "#...#"
-        ],
-        "O": [
-            ".###.",
-            "#...#",
-            "#...#",
-            "#...#",
-            "#...#",
-            "#...#",
-            ".###."
-        ],
-        "P": [
-            "####.",
-            "#...#",
-            "#...#",
-            "####.",
-            "#....",
-            "#....",
-            "#...."
-        ],
-        "T": [
-            "#####",
-            "..#..",
-            "..#..",
-            "..#..",
-            "..#..",
-            "..#..",
-            "..#.."
-        ],
-        "H": [
-            "#...#",
-            "#...#",
-            "#...#",
-            "#####",
-            "#...#",
-            "#...#",
-            "#...#"
-        ],
-        "E": [
-            "#####",
-            "#....",
-            "#....",
-            "####.",
-            "#....",
-            "#....",
-            "#####"
-        ],
-        "B": [
-            "####.",
-            "#...#",
-            "#...#",
-            "####.",
-            "#...#",
-            "#...#",
-            "####."
-        ],
-        "A": [
-            ".###.",
-            "#...#",
-            "#...#",
-            "#####",
-            "#...#",
-            "#...#",
-            "#...#"
-        ],
-        "S": [
-            ".####",
-            "#....",
-            "#....",
-            ".###.",
-            "....#",
-            "....#",
-            "####."
-        ]
+    // Each 9-bit row is read from the nose outwards, mirrored for the other eye.
+    private static let chevron: [UInt16] = [
+        0b000000111, 0b000011110, 0b001111000, 0b111100000, 0b111000000,
+        0b111100000, 0b001111000, 0b000011110, 0b000000111
     ]
+    private static let heart: [UInt16] = [
+        0b011000110, 0b111101111, 0b111111111, 0b111111111, 0b011111110,
+        0b001111100, 0b000111000, 0b000010000
+    ]
+    private static let star: [UInt16] = [
+        0b000010000, 0b000111000, 0b000111000, 0b111111111, 0b011111110,
+        0b001111100, 0b001111100, 0b011000110, 0b010000010
+    ]
+    // Lay out all words once. No Character arrays or glyph lookups per frame.
+    private static let messageDots: [String: [SIMD2<Double>]] = {
+        let glyphs: [Character: [UInt8]] = [
+            "!": [4, 4, 4, 4, 4, 0, 4],
+            "A": [14, 17, 17, 31, 17, 17, 17],
+            "B": [30, 17, 17, 30, 17, 17, 30],
+            "C": [14, 17, 16, 16, 16, 17, 14],
+            "D": [30, 17, 17, 17, 17, 17, 30],
+            "E": [31, 16, 16, 30, 16, 16, 31],
+            "G": [14, 17, 16, 23, 17, 17, 14],
+            "H": [17, 17, 17, 31, 17, 17, 17],
+            "I": [31, 4, 4, 4, 4, 4, 31],
+            "K": [17, 18, 20, 24, 20, 18, 17],
+            "M": [17, 27, 21, 21, 17, 17, 17],
+            "O": [14, 17, 17, 17, 17, 17, 14],
+            "P": [30, 17, 17, 30, 16, 16, 16],
+            "R": [30, 17, 17, 30, 20, 18, 17],
+            "S": [15, 16, 16, 14, 1, 1, 30],
+            "T": [31, 4, 4, 4, 4, 4, 4],
+            "W": [17, 17, 17, 21, 21, 27, 17],
+            "X": [17, 17, 10, 4, 10, 17, 17],
+            "Y": [17, 17, 10, 4, 4, 4, 4],
+        ]
+        let words = ["DROP", "THE", "BASS"] + DropReaction.Persona.allCases.flatMap { $0.messages }
+        var result: [String: [SIMD2<Double>]] = [:]
+        for word in words {
+            var dots: [SIMD2<Double>] = []
+            let center = Double(word.count * 6 - 2) / 2
+            for (index, ch) in word.enumerated() {
+                guard let rows = glyphs[ch] else { preconditionFailure("Missing visor glyph") }
+                for (row, bits) in rows.enumerated() {
+                    for column in 0..<5 where bits & (1 << (4 - column)) != 0 {
+                        dots.append(SIMD2(Double(index * 6 + column) - center, Double(3 - row)))
+                    }
+                }
+            }
+            result[word] = dots
+        }
+        return result
+    }()
 
-    private func renderDropTextVisorTextures(config: WallpaperConfig, activeFlavor: SugarPopFlavor, isRed: Bool, nightDim: Double) {
+    private func renderReactionVisor(config: WallpaperConfig, activeFlavor: SugarPopFlavor, isRed: Bool, nightDim: Double) {
         let isPinkVisor = (loadedModel == "singer" || loadedModel == "pop")
         ledPixels.withUnsafeMutableBytes { dst in
-            (isRed ? ledBaseRed : (isPinkVisor ? ledBasePink : ledBaseBlue)).withUnsafeBytes { src in
+            (isRed ? Self.ledBaseRed : (isPinkVisor ? Self.ledBasePink : Self.ledBaseBlue)).withUnsafeBytes { src in
                 dst.copyMemory(from: src)
             }
         }
@@ -2531,21 +2442,14 @@ final class HelmetSceneRenderer {
             _ = memset(ptr.baseAddress!, 0, ptr.count)
         }
 
-        let words = ["DROP", "THE", "BASS"]
-        let word = words[max(0, min(2, dropTextStep))]
-        let chars = Array(word)
-        let glyphW = 5
-        let glyphH = 7
-        let gapCols = 1
-        let totalCols = chars.count * glyphW + max(0, chars.count - 1) * gapCols
-
         // Calibrated panoramic visor framing per character (crisp, dead-center, zero cheek distortion!)
         let baseUStep: Double
         let baseVStep: Double
         let vCenter: Double
         let baseDotR: Double
         if loadedModel == "pop" {
-            baseUStep = 0.0222; baseVStep = 0.056; vCenter = 0.495; baseDotR = 2.60
+            // Align stars and messages with the middle of Pop's raised eye arcs.
+            baseUStep = 0.0222; baseVStep = 0.056; vCenter = 0.600; baseDotR = 2.60
         } else if loadedModel == "singer" {
             baseUStep = 0.0228; baseVStep = 0.055; vCenter = 0.545; baseDotR = 2.55
         } else if loadedModel == "poupou" {
@@ -2553,15 +2457,6 @@ final class HelmetSceneRenderer {
         } else {
             baseUStep = 0.0236; baseVStep = 0.056; vCenter = 0.520; baseDotR = 2.65
         }
-
-        // Punchy beat-entry scale + smooth entry/exit envelope
-        let fadeIn  = min(1.0, dropTextStepAge / 0.045)
-        let fadeOut = 1.0 - dropTextFadeOut
-        let env = fadeIn * fadeOut
-        let punch = 1.0 + dropTextPulse * 0.055
-        let uStep = baseUStep * punch
-        let vStep = baseVStep * punch
-        let startU = 0.5 - Double(totalCols - 1) * 0.5 * uStep
 
         let sxR = Double(reflW) / Double(texW)
         let syR = Double(reflH) / Double(texH)
@@ -2595,7 +2490,7 @@ final class HelmetSceneRenderer {
             rfR = 0.02; rfG = 0.10; rfB = 0.26
         }
 
-        let hotMix = min(1.0, dropTextPulse * 0.88 + (dropTextStep == 2 ? 0.28 : 0.0))
+        let hotMix = min(1.0, reaction.pulse * 0.88 + (reaction.word == "BASS" ? 0.28 : 0.0))
         let colR = bR * (1.0 - hotMix) + hR * hotMix
         let colG = bG * (1.0 - hotMix) + hG * hotMix
         let colB = bB * (1.0 - hotMix) + hB * hotMix
@@ -2608,42 +2503,85 @@ final class HelmetSceneRenderer {
             let rpy = py * syR
             stampDot(&ledPixels, w: texW, h: texH, cx: px, cy: py, rx: radius, ry: radius, r: lum * colR, g: lum * colG, b: lum * colB)
             if lum > 0.35 {
-                let coreGain = 0.65 + dropTextPulse * 0.35
+                let coreGain = 0.65 + reaction.pulse * 0.35
                 stampDot(&ledPixels, w: texW, h: texH, cx: px, cy: py, rx: radius * 0.46, ry: radius * 0.46, r: lum * coreGain * cR, g: lum * coreGain * cG, b: lum * coreGain * cB)
             }
             stampDot(&reflPixels, w: reflW, h: reflH, cx: rpx, cy: rpy, rx: 4.4, ry: 4.4, r: lum * rfR, g: lum * rfG, b: lum * rfB)
             stampDot(&reflPixels, w: reflW, h: reflH, cx: rpx + glassGhostOffsetX * sxR, cy: rpy + glassGhostOffsetY * syR, rx: 2.4, ry: 2.4, r: lum * (rfR + 0.02), g: lum * (rfG + 0.02), b: lum * (rfB + 0.02))
         }
 
-        // Stamp crisp 5x7 matrix letters across the panoramic visor
-        var colCursor = 0
-        for ch in chars {
-            guard let rows = Self.dropGlyphs[ch] else {
-                colCursor += glyphW + gapCols
-                continue
+        if let message = reaction.word, let pattern = Self.messageDots[message] {
+            let fade = min(1, (reaction.wordAge + 0.015) / 0.065) * reaction.wordFade
+            let punch = 1 + reaction.pulse * 0.06
+            let glitch = reaction.persona == .dj && reaction.wordAge < 0.09
+            for point in pattern {
+                let shift = glitch && point.y == 1 ? 0.031 : 0
+                let u = 0.5 + point.x * baseUStep * punch + shift
+                let v = vCenter + point.y * baseVStep * punch
+                stampTextLED(uTex: u, vFromBottom: v, lum: fade, radius: baseDotR)
             }
-            for r in 0..<glyphH {
-                let rowChars = Array(rows[r])
-                let vPos = vCenter + (Double(glyphH - 1) * 0.5 - Double(r)) * vStep
-                for c in 0..<min(glyphW, rowChars.count) {
-                    if rowChars[c] != "#" { continue }
-                    let uPos = startU + Double(colCursor + c) * uStep
-                    let lum = min(1.0, env * (0.86 + dropTextPulse * 0.24))
-                    stampTextLED(uTex: uPos, vFromBottom: vPos, lum: lum, radius: baseDotR)
+            if message == "BASS" {
+                for side in [-1.0, 1.0] {
+                    for row in -2...2 {
+                        let x = 0.335 + abs(Double(row)) * 0.011 + reaction.pulse * 0.015
+                        stampTextLED(uTex: 0.5 + side * x, vFromBottom: vCenter + Double(row) * baseVStep * 0.85,
+                                     lum: fade * (0.55 + reaction.pulse * 0.45), radius: baseDotR * 0.85)
+                    }
                 }
             }
-            colCursor += glyphW + gapCols
-        }
-
-        // Subtle bass-synced temple accent chevrons flanking "BASS" on step 2 for extra festival punch!
-        if dropTextStep == 2 {
-            let sideLum = min(1.0, env * (0.55 + dropTextPulse * 0.45 + kickEnergy * 0.25))
-            for side in [-1.0, 1.0] {
-                for r in 0..<5 {
-                    let vPos = vCenter + (2.0 - Double(r)) * vStep * 0.85
-                    let chevronOffset = abs(Double(r) - 2.0) * 0.011
-                    let uPos = 0.5 + side * (0.335 + chevronOffset + dropTextPulse * 0.015)
-                    stampTextLED(uTex: uPos, vFromBottom: vPos, lum: sideLum, radius: baseDotR * 0.85)
+        } else {
+            // Each pair of eyes shares the visor's palette, ghost reflections and LED buffers.
+            let beat = reaction.phase
+            let pulse = reaction.pulse
+            let open = 0.25 + 0.75 * reaction.envelope
+            let glow = min(1.0, 0.50 + reaction.envelope * 0.50)
+            for eye in 0..<2 {
+                let side = eye == 0 ? -1.0 : 1.0
+                let center = 0.5 + side * 0.157
+                let mask: [UInt16]
+                var lift = 0.0, scale = 1.0, rotation = 0.0, shift = 0.0
+                switch reaction.persona {
+                case .dj:
+                    // Inward chevrons snap together with a short horizontal scan slip.
+                    mask = Self.chevron
+                    shift = -side * pulse * 0.032
+                    scale = 1 + pulse * 0.10
+                case .singer:
+                    // The two hearts expand together, then answer each other.
+                    mask = Self.heart
+                    scale = 1 + 0.13 * pulse + 0.06 * sin(beat * 4 * .pi)
+                    lift = side * sin(beat * .pi) * 0.032
+                case .poupou, .pop:
+                    // Overshooting stars alternate their bounces on successive beats.
+                    mask = Self.star
+                    let bounce = sin(.pi * beat + side * 0.38)
+                    lift = abs(bounce) * 0.079 - 0.028
+                    rotation = side * 0.30 * bounce
+                    scale = 0.94 + 0.16 * pulse
+                }
+                let cosine = cos(rotation), sine = sin(rotation)
+                for (row, bits) in mask.enumerated() {
+                    let slip = reaction.persona == .dj && reaction.age < 0.13 && row == 3 + eye ? side * 0.045 : 0
+                    for column in 0..<9 where (bits & (1 << (8 - column))) != 0 {
+                        let x = Double(column - 4) * scale * side
+                        let y = Double(4 - row) * scale
+                        let u = center + shift + slip + (x * cosine - y * sine) * baseUStep
+                        let v = vCenter + lift + (x * sine + y * cosine) * baseVStep * 0.86 * open
+                        stampTextLED(uTex: u, vFromBottom: v, lum: glow, radius: baseDotR)
+                    }
+                }
+                if reaction.persona != .dj {
+                    let twinkle = max(0, sin(beat * .pi * 2 + side))
+                    let u = center + side * 0.154
+                    let v = vCenter + 0.11 + 0.064 * twinkle
+                    for i in -1...1 {
+                        stampTextLED(uTex: u + Double(i) * 0.017, vFromBottom: v,
+                                     lum: twinkle * glow, radius: 1.9)
+                        if i != 0 {
+                            stampTextLED(uTex: u, vFromBottom: v + Double(i) * 0.04,
+                                         lum: twinkle * glow, radius: 1.9)
+                        }
+                    }
                 }
             }
         }
@@ -2722,7 +2660,7 @@ final class HelmetSceneRenderer {
     private func renderVisorTextures(config: WallpaperConfig, activeFlavor: SugarPopFlavor, eyeSweep: Double, bootSurge: Double, isRed: Bool, nightDim: Double) {
         // Fast memcpy of pre-baked unlit substrate + zero-clear reflection buffer (~0.002ms!)
         ledPixels.withUnsafeMutableBytes { dst in
-            (isRed ? ledBaseRed : ledBaseBlue).withUnsafeBytes { src in
+            (isRed ? Self.ledBaseRed : Self.ledBaseBlue).withUnsafeBytes { src in
                 dst.copyMemory(from: src)
             }
         }
@@ -2748,53 +2686,6 @@ final class HelmetSceneRenderer {
             let side = sideIdx == 0 ? -1.0 : 1.0
             let sideWink = (isWinking && sideIdx == winkSide) ? winkAmount : 0.0
             let effBlink = max(blinkAmount, sideWink)
-
-            // Special Energy Chevron (> <) burst on DJ & Poupou during big drops / manual expression!
-            if !bootActive && specialExprMix > 0.05 {
-                let chevMask: [[Int]] = [
-                    [0, 0, 0, 0, 0, 1, 1, 1, 0], // row 0 (bottom outer tail)
-                    [0, 0, 0, 1, 1, 1, 0, 0, 0], // row 1
-                    [0, 1, 1, 1, 0, 0, 0, 0, 0], // row 2
-                    [1, 1, 1, 0, 0, 0, 0, 0, 0], // row 3 (sharp inner apex pointing to nose!)
-                    [0, 1, 1, 1, 0, 0, 0, 0, 0], // row 4
-                    [0, 0, 0, 1, 1, 1, 0, 0, 0], // row 5
-                    [0, 0, 0, 0, 0, 1, 1, 1, 0], // row 6 (top outer tail)
-                ]
-                let pulse = 1.0 + 0.12 * sin(time * 12.0) + kickEnergy * 0.16
-                let uCenter = 0.50 + side * 0.195 + shiftU
-                let vCenter = 0.53 - shiftV
-                for r in 0..<7 {
-                    for c in 0..<9 {
-                        if chevMask[r][c] == 0 { continue }
-                        let uFrac = Double(c) / 8.0 // 0 = inner apex, 1 = outer tails
-                        let vFrac = (Double(r) / 6.0) * 2.0 - 1.0
-                        let uTex = uCenter + side * ((uFrac * 2.0 - 1.0) * 0.105 * pulse)
-                        let vTop = 1.0 - (vCenter + vFrac * 0.145 * pulse)
-                        let px = uTex * Double(texW)
-                        let py = vTop * Double(texH)
-                        let lum = min(1.0, specialExprMix * (0.90 + 0.25 * pulse))
-                        let isHot = (c <= 2)
-                        if isRed {
-                            stampDot(&ledPixels, w: texW, h: texH, cx: px, cy: py, rx: 2.7, ry: 2.7, r: lum, g: lum * (isHot ? 0.48 : 0.08), b: lum * (isHot ? 0.26 : 0.02))
-                            stampDot(&ledPixels, w: texW, h: texH, cx: px, cy: py, rx: 1.3, ry: 1.3, r: lum, g: lum * 0.78, b: lum * 0.62)
-                            stampDot(&reflPixels, w: reflW, h: reflH, cx: px * sxR, cy: py * syR, rx: 4.4, ry: 4.4, r: lum * 0.18, g: lum * 0.02, b: lum * 0.01)
-                        } else if loadedModel == "poupou" {
-                            let fl = activeFlavor
-                            let body = isHot ? fl.ledHot : fl.ledBody
-                            stampDot(&ledPixels, w: texW, h: texH, cx: px, cy: py, rx: 2.7, ry: 2.7, r: lum * body.0, g: lum * body.1, b: lum * body.2)
-                            stampDot(&ledPixels, w: texW, h: texH, cx: px, cy: py, rx: 1.3, ry: 1.3, r: lum * fl.ledCore.0, g: lum * fl.ledCore.1, b: lum * fl.ledCore.2)
-                            stampDot(&reflPixels, w: reflW, h: reflH, cx: px * sxR, cy: py * syR, rx: 4.4, ry: 4.4, r: lum * fl.ledRefl.0, g: lum * fl.ledRefl.1, b: lum * fl.ledRefl.2)
-                        } else {
-                            stampDot(&ledPixels, w: texW, h: texH, cx: px, cy: py, rx: 2.7, ry: 2.7, r: lum * (isHot ? 0.42 : 0.06), g: lum * (isHot ? 0.88 : 0.46), b: lum)
-                            stampDot(&ledPixels, w: texW, h: texH, cx: px, cy: py, rx: 1.3, ry: 1.3, r: lum * 0.76, g: lum * 0.96, b: lum)
-                            stampDot(&reflPixels, w: reflW, h: reflH, cx: px * sxR, cy: py * syR, rx: 4.4, ry: 4.4, r: lum * 0.02, g: lum * 0.10, b: lum * 0.26)
-                        }
-                    }
-                }
-            }
-
-            let baseVisMix = 1.0 - specialExprMix
-            if baseVisMix <= 0.02 { continue }
 
             for c in 0..<eyeCols {
                 let u = Double(c) / Double(eyeCols - 1)
@@ -2860,7 +2751,7 @@ final class HelmetSceneRenderer {
                         }
                     }
 
-                    let baseAlpha = (idleAlpha * (1.0 - eqMix) + eqAlpha * eqMix) * colBoot * baseVisMix
+                    let baseAlpha = (idleAlpha * (1.0 - eqMix) + eqAlpha * eqMix) * colBoot
                     var alpha = baseAlpha
                     if chargeEyeMix > 0.01 && !bootActive {
                         if inIdle {
@@ -2980,7 +2871,7 @@ final class HelmetSceneRenderer {
     // MARK: - Singer Large Expressive Polar-Arc Inverted-U (∩ ∩) Pink LEDs + Subtle // Blush + Horizon / Sculpted EQ
     private func renderSingerVisorTextures(config: WallpaperConfig, eyeSweep: Double, bootSurge: Double, isRed: Bool, nightDim: Double) {
         ledPixels.withUnsafeMutableBytes { dst in
-            (isRed ? ledBaseRed : ledBasePink).withUnsafeBytes { src in
+            (isRed ? Self.ledBaseRed : Self.ledBasePink).withUnsafeBytes { src in
                 dst.copyMemory(from: src)
             }
         }
@@ -3060,38 +2951,12 @@ final class HelmetSceneRenderer {
         let isOndesMode = (config.eqStyle == "sculpted")
         let midVocal = (rowEnergy[1] + rowEnergy[2]) * 0.5
 
-        let heartMask: [[Int]] = [
-            [0, 0, 0, 0, 1, 0, 0, 0, 0],
-            [0, 0, 0, 1, 1, 1, 0, 0, 0],
-            [0, 0, 1, 1, 1, 1, 1, 0, 0],
-            [0, 1, 1, 1, 1, 1, 1, 1, 0],
-            [1, 1, 1, 1, 1, 1, 1, 1, 1],
-            [1, 1, 1, 1, 0, 1, 1, 1, 1],
-            [0, 1, 1, 0, 0, 0, 1, 1, 0],
-        ]
-
         for sideIdx in 0..<2 {
             let side = sideIdx == 0 ? -1.0 : 1.0
             let uCenter = 0.50 + side * 0.1371 + shiftU // Shifted inward by half-pitch so outer edge stays fixed & bridge grows toward nose!
             let sideWink = (isWinking && sideIdx == winkSide) ? winkAmount : 0.0
             let sideCompressY = compressY * (1.0 - sideWink * 0.86)
 
-            // Special Joyful LED Hearts ♥ ♥ on Singer during drops / manual expression!
-            if !bootActive && specialExprMix > 0.05 {
-                let hPulse = 1.0 + 0.11 * sin(time * 9.5) + kickEnergy * 0.14
-                for r in 0..<7 {
-                    for c in 0..<9 {
-                        if heartMask[r][c] == 0 { continue }
-                        let dx = (Double(c) / 8.0) * 2.0 - 1.0
-                        let dy = Double(r) / 6.0
-                        let uTex = uCenter + side * (dx * rxBase * 0.96 * hPulse)
-                        let vPos = vCenterBase - 0.02 + dy * ryBase * 1.02 * hPulse
-                        let isCore = (r >= 2 && r <= 4 && c >= 3 && c <= 5)
-                        stampSingerLED(uTex: uTex, vFromBottom: vPos, dotR: 2.35, lum: min(1.0, specialExprMix * (0.88 + 0.20 * hPulse)), isHot: isCore)
-                    }
-                }
-            }
-            let baseEyeMix = 1.0 - specialExprMix
 
             // MODE A ("Pulsation" / tag "horizon"): Eyes stay 100% iconic ∩ ∩, bounce & breathe with the beat,
             // glow dynamically from legs (bass) -> crest (vocals), sprout a radiant curved frequency crown around each arch,
@@ -3152,7 +3017,7 @@ final class HelmetSceneRenderer {
                         }
                     }
 
-                    let baseAlpha = (idleAlpha * (1.0 - eqMix) + eqAlpha * eqMix) * colBoot * baseEyeMix
+                    let baseAlpha = (idleAlpha * (1.0 - eqMix) + eqAlpha * eqMix) * colBoot
                     var alpha = baseAlpha
                     if chargeEyeMix > 0.01 && !bootActive {
                         // Shape-filling emerald green charge rising from bottom arch legs (rowFrac=0) -> top crest (rowFrac=1)!
@@ -3307,7 +3172,7 @@ final class HelmetSceneRenderer {
     // MARK: - Pop 11 Wide Chibi Visor: Sleek Crescent ⌒ ⌒ Eyes + 3 Tailored EQ Modes (Arcs / Aurore / Tempes)
     private func renderPopVisorTextures(config: WallpaperConfig, activeFlavor: SugarPopFlavor, eyeSweep: Double, bootSurge: Double, isRed: Bool, nightDim: Double) {
         ledPixels.withUnsafeMutableBytes { dst in
-            (isRed ? ledBaseRed : ledBasePink).withUnsafeBytes { src in
+            (isRed ? Self.ledBaseRed : Self.ledBasePink).withUnsafeBytes { src in
                 dst.copyMemory(from: src)
             }
         }
@@ -3399,38 +3264,12 @@ final class HelmetSceneRenderer {
         let midVocal = (rowEnergy[1] + rowEnergy[2]) * 0.5
         let highAir  = rowEnergy[0]
 
-        let heartMask: [[Int]] = [
-            [0, 0, 0, 0, 1, 0, 0, 0, 0],
-            [0, 0, 0, 1, 1, 1, 0, 0, 0],
-            [0, 0, 1, 1, 1, 1, 1, 0, 0],
-            [0, 1, 1, 1, 1, 1, 1, 1, 0],
-            [1, 1, 1, 1, 1, 1, 1, 1, 1],
-            [1, 1, 1, 1, 0, 1, 1, 1, 1],
-            [0, 1, 1, 0, 0, 0, 1, 1, 0],
-        ]
-
         for sideIdx in 0..<2 {
             let side = sideIdx == 0 ? -1.0 : 1.0
             let uCenter = 0.50 + side * 0.162 + shiftU
             let sideWink = (isWinking && sideIdx == winkSide) ? winkAmount : 0.0
             let sideCompressY = compressY * (1.0 - sideWink * 0.86)
 
-            // Special Joyful LED Hearts ♥ ♥ on Pop during musical drops or manual trigger (inspired by Cœurs.001!)
-            if !bootActive && specialExprMix > 0.05 {
-                let hPulse = 1.0 + 0.12 * sin(time * 9.5) + kickEnergy * 0.14
-                for r in 0..<7 {
-                    for c in 0..<9 {
-                        if heartMask[r][c] == 0 { continue }
-                        let dx = (Double(c) / 8.0) * 2.0 - 1.0
-                        let dy = Double(r) / 6.0
-                        let uTex = uCenter + side * (dx * rxBase * 0.86 * hPulse)
-                        let vPos = vCenterBase - 0.04 + dy * (ryBase * 1.38) * hPulse
-                        let isCore = (r >= 2 && r <= 4 && c >= 3 && c <= 5)
-                        stampPopLED(uTex: uTex, vFromBottom: vPos, dotR: 2.25, lum: min(1.0, specialExprMix * (0.90 + 0.20 * hPulse)), isHot: isCore)
-                    }
-                }
-            }
-            let baseEyeMix = 1.0 - specialExprMix
 
             // Expressive eye dynamics tailored per mode (always keeping her adorable ⌒ ⌒ smile 100% pure!)
             let eyeScaleX: Double
@@ -3495,7 +3334,7 @@ final class HelmetSceneRenderer {
                         }
                     }
 
-                    let baseAlpha = (idleAlpha * (1.0 - eqMix) + eqAlpha * eqMix) * colBoot * baseEyeMix
+                    let baseAlpha = (idleAlpha * (1.0 - eqMix) + eqAlpha * eqMix) * colBoot
                     var alpha = baseAlpha
                     if chargeEyeMix > 0.01 && !bootActive {
                         // Shape-filling emerald green charge rising from bottom crescent tips (rowFrac=0) -> top crest (rowFrac=1)!

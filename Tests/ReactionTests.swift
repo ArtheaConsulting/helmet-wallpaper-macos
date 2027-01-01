@@ -1,0 +1,62 @@
+import Foundation
+
+func checkReactions() {
+    typealias Kind = DropEvent.Kind
+    for model in DropReaction.Persona.allCases {
+        for fps in [30, 60] {
+            var state = DropReaction()
+            func play(_ kind: Kind, beat: Double, withKicks: Bool) -> [String] {
+                state.start(kind, model: model.rawValue, beat: beat, preview: false)
+                var words = [String]()
+                let frames = Int((state.duration * Double(fps)).rounded(.up)) + 1
+                for frame in 0..<frames {
+                    if let word = state.word, words.last != word { words.append(word) }
+                    let pose = state.headOffset()
+                    precondition(pose.pitch.isFinite && pose.roll.isFinite)
+                    state.advance(dt: 1 / Double(fps), kick: withKicks && frame % 12 == 0)
+                }
+                precondition(!state.active && state.word == nil && state.headOffset() == (0, 0))
+                return words
+            }
+            precondition(play(.expression, beat: 0.4, withKicks: false).isEmpty)
+            for message in model.messages {
+                precondition(play(.major, beat: 0.47, withKicks: true) == [message])
+            }
+            precondition(play(.major, beat: 0.32, withKicks: false) == [model.messages[0]])
+            for beat in [0.32, 0.5, 0.65] {
+                for kicks in [false, true] {
+                    precondition(play(.exceptional, beat: beat, withKicks: kicks) == ["DROP", "THE", "BASS"])
+                }
+            }
+            state.start(.major, model: model.rawValue, beat: 0.47, preview: true)
+            state.stop()
+            precondition(!state.active && !state.preview)
+        }
+    }
+
+    precondition(DropReaction.automatic(.expression, expressions: false, text: true) == nil)
+    precondition(DropReaction.automatic(.major, expressions: false, text: true) == nil)
+    precondition(DropReaction.automatic(.exceptional, expressions: false, text: false) == nil)
+    precondition(DropReaction.automatic(.exceptional, expressions: true, text: false) == .major)
+    precondition(DropReaction.automatic(.exceptional, expressions: false, text: true) == .exceptional)
+
+    // The exceptional cooldown demotes a second large impact, never loses it.
+    for rate in [44100.0, 48000.0, 96000.0] {
+        for gain: Float in [0.01, 0.0001] {
+            var detector = DropDetector(sampleRate: rate)
+            var found = [Kind]()
+            for i in 0..<Int(62 * rate / 512) {
+                let t = Double(i) * 512 / rate
+                let strong = (5..<7).contains(t) || (16..<18).contains(t) || (58..<60).contains(t)
+                let regular = (29..<31).contains(t)
+                let bass: Float = strong ? 7 : (regular ? 1.8 : 0)
+                if let kind = detector.process(deep: gain * bass * 0.45, bass: gain * bass,
+                                               total: gain * (1 + bass), focused: bass > 0) {
+                    found.append(kind)
+                }
+            }
+            precondition(found == [.exceptional, .major, .major, .exceptional], "Unexpected sequence: \(found)")
+        }
+    }
+    print("PASS reaction timing, all characters, preferences and exceptional cooldown")
+}

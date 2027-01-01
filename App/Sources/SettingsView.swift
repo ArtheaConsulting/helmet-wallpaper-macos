@@ -111,7 +111,7 @@ final class WallpaperSettingsStore: ObservableObject {
     var onTriggerBlink: (() -> Void)?
     var onTriggerFocus: (() -> Void)?
     var onTriggerWink: (() -> Void)?
-    var onTriggerSpecialExpression: (() -> Void)?
+    var onPreviewDrop: ((DropEvent.Kind) -> Void)?
     var onTriggerTestShockwave: (() -> Void)?
     var onTriggerTestCharge: (() -> Void)?
 
@@ -872,10 +872,13 @@ struct SettingsView: View {
             }
         }
         group("Drops") {
-            toggle("Cœurs et chevrons", \.dropExpressions)
-            row("Texte « DROP THE BASS »", detail: "Sur les drops majeurs") {
-                Button("Tester") { store.onTriggerSpecialExpression?() }
-                Toggle("Texte automatique", isOn: setting(\.dropTextEnabled)).labelsHidden().toggleStyle(.switch).controlSize(.small)
+            toggle("Expressions et messages propres à chaque casque", \.dropExpressions)
+            toggle("« DROP THE BASS » sur les drops exceptionnels", \.dropTextEnabled)
+            Divider()
+            row("Aperçu") {
+                Button("Expression") { store.onPreviewDrop?(.expression) }
+                Button("Gros drop") { store.onPreviewDrop?(.major) }
+                Button("Exceptionnel") { store.onPreviewDrop?(.exceptional) }
             }
         }
     }
@@ -899,7 +902,7 @@ struct SettingsView: View {
                 Button("Clignement") { store.onTriggerBlink?() }
                 Button("Clin d’œil") { store.onTriggerWink?() }
                 Button("Concentration") { store.onTriggerFocus?() }
-                Button("Drop") { store.onTriggerSpecialExpression?() }
+                Button("Drop") { store.onPreviewDrop?(.major) }
             }.controlSize(.large)
         }
     }

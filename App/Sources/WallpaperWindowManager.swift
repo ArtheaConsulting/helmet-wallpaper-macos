@@ -21,6 +21,7 @@ private final class MetalWallpaperHost: NSObject, MTKViewDelegate {
     let mtkView: MTKView
     let scnRenderer: SCNRenderer
     private let commandQueue: MTLCommandQueue
+    private var tilePass: MTLRenderPassDescriptor?
     private var lastDrawTime: CFTimeInterval = CACurrentMediaTime()
 
     init(frame: NSRect, device: MTLDevice, commandQueue: MTLCommandQueue, sceneRenderer: HelmetSceneRenderer, sampleCount: Int) {
@@ -55,10 +56,58 @@ private final class MetalWallpaperHost: NSObject, MTKViewDelegate {
         view.delegate = self
     }
 
+    // MTKView normally keeps a private multisampled color buffer for each
+    // display. On Apple GPUs both MSAA targets can stay in tile memory: the
+    // only persistent output is the resolved single-sample drawable.
+    private func renderPass(for view: MTKView, drawable: CAMetalDrawable) -> MTLRenderPassDescriptor? {
+        let target = drawable.texture
+        guard view.sampleCount > 1, view.depthStencilStorageMode == .memoryless else {
+            return view.currentRenderPassDescriptor
+        }
+        if let pass = tilePass, let color = pass.colorAttachments[0].texture,
+           color.width == target.width, color.height == target.height,
+           color.pixelFormat == target.pixelFormat, color.sampleCount == view.sampleCount {
+            pass.colorAttachments[0].resolveTexture = target
+            return pass
+        }
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: target.pixelFormat,
+            width: target.width, height: target.height, mipmapped: false)
+        desc.textureType = .type2DMultisample
+        desc.sampleCount = view.sampleCount
+        desc.storageMode = .memoryless
+        desc.usage = .renderTarget
+        let color = target.device.makeTexture(descriptor: desc)
+        desc.pixelFormat = view.depthStencilPixelFormat
+        guard let color, let depth = target.device.makeTexture(descriptor: desc) else {
+            return view.currentRenderPassDescriptor
+        }
+
+        let pass = MTLRenderPassDescriptor()
+        let attachment = pass.colorAttachments[0]!
+        attachment.texture = color
+        attachment.loadAction = .clear
+        attachment.clearColor = view.clearColor
+        attachment.resolveTexture = target
+        attachment.storeAction = .multisampleResolve
+        pass.depthAttachment.texture = depth
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.clearDepth = view.clearDepth
+        pass.depthAttachment.storeAction = .dontCare
+        tilePass = pass
+        return pass
+    }
+
+    func releaseDrawables() {
+        tilePass = nil
+        mtkView.releaseDrawables()
+    }
+
     func setSampleCount(_ count: Int) {
         guard let dev = mtkView.device else { return }
         let safe = dev.supportsTextureSampleCount(count) ? count : 1
         if mtkView.sampleCount != safe {
+            tilePass = nil
             mtkView.sampleCount = safe
         }
     }
@@ -78,9 +127,9 @@ private final class MetalWallpaperHost: NSObject, MTKViewDelegate {
         let dw = view.drawableSize.width
         let dh = view.drawableSize.height
         guard dw > 1 && dh > 1 else { return }
-        guard let rpd = view.currentRenderPassDescriptor,
-              let drawable = view.currentDrawable,
-              let cmdBuf = commandQueue.makeCommandBuffer() else { return }
+        guard let drawable = view.currentDrawable,
+              let cmdBuf = commandQueue.makeCommandBuffer(),
+              let rpd = renderPass(for: view, drawable: drawable) else { return }
 
         if view.depthStencilStorageMode == .memoryless {
             rpd.depthAttachment.storeAction = .dontCare
@@ -91,6 +140,7 @@ private final class MetalWallpaperHost: NSObject, MTKViewDelegate {
 
         let viewport = CGRect(x: 0, y: 0, width: dw, height: dh)
         scnRenderer.render(atTime: renderTime, viewport: viewport, commandBuffer: cmdBuf, passDescriptor: rpd)
+        tilePass?.colorAttachments[0].resolveTexture = nil
         cmdBuf.present(drawable)
         cmdBuf.commit()
     }
@@ -372,8 +422,8 @@ final class WallpaperWindowManager: NSObject {
         tickAllScreens(force: true)
     }
 
-    func triggerSpecialExpression() {
-        for r in renderers { r.triggerDropTheBass(config: config, preview: true) }
+    func previewDrop(_ kind: DropEvent.Kind) {
+        for r in renderers { r.startReaction(kind, config: config, preview: true) }
         wakeAllVisibleScreens()
         tickAllScreens(force: true)
     }
@@ -564,7 +614,7 @@ final class WallpaperWindowManager: NSObject {
             // occlusion or pause, avoiding churn on every blink.
             if globalPause || occludedThis {
                 if !releasedDrawables[idx] {
-                    hosts[idx].mtkView.releaseDrawables()
+                    hosts[idx].releaseDrawables()
                     releasedDrawables[idx] = true
                 }
             } else {
@@ -1009,7 +1059,7 @@ final class WallpaperWindowManager: NSObject {
             screenCfg.activeFlavorOverride = (screenCfg.helmetModel == "pop") ? config.popFlavor : config.poupouFlavor
         }
         renderers[idx].step(dt: dt, config: screenCfg, audioBins: bins, audioFresh: fresh,
-                            kickSeq: kickSeq, kickStrength: kickStr, subBassLinear: subLin, drop: snap?.drop)
+                            kickSeq: kickSeq, kickStrength: kickStr, subBassLinear: subLin, preparingDrop: snap?.preparingDrop ?? false, drop: snap?.drop)
         hosts[idx].renderFrame()
 
         // Event-driven GPU rest: once springs, eyes & audio completely settle, pause CADisplayLink (0.0% GPU!)

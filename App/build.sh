@@ -28,6 +28,7 @@ swiftc -O -target arm64-apple-macosx14.2 \
   "$ROOT/App/Sources/CharacterIcons.swift" \
   "$ROOT/App/Sources/SugarPopFlavors.swift" \
   "$ROOT/App/Sources/GlobalHotkeyManager.swift" \
+  "$ROOT/App/Sources/DropReaction.swift" \
   "$ROOT/App/Sources/DropDetector.swift" \
   "$ROOT/App/Sources/AudioCaptureEngine.swift" \
   "$ROOT/App/Sources/HelmetSceneRenderer.swift" \

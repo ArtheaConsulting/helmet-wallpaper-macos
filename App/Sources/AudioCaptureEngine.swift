@@ -17,6 +17,7 @@ struct AudioSnapshot {
     let kickSeq: UInt64       // Monotonic counter incremented on every detected sub-bass kick onset
     let kickStrength: Float   // 0.0 .. 1.25 normalized kick transient impact
     let subBassLinear: Float  // Instantaneous 36..95 Hz sub-bass level (fast attack, smooth decay)
+    let preparingDrop: Bool
     let drop: DropEvent?
 }
 
@@ -51,7 +52,7 @@ final class RealTimeFFT {
     private var subBinStart: Int = 2
     private var subBinEnd: Int = 4
     private var midBinStart: Int = 11
-    private var midBinEnd: Int = 170
+    private var deepEnd = 2
 
     private var writeIndex = 0
     private var samplesSinceFFT = 0
@@ -73,7 +74,7 @@ final class RealTimeFFT {
     private var dropID: UInt64 = 0
     private var latestDrop: DropEvent?
     private var dropTime: Double = 0
-    private var bassEnd = 6
+    private var recentSubPeak: Float = 0
     private var audioClockSec: Double = 0
 
     private let lock = NSLock()
@@ -107,6 +108,7 @@ final class RealTimeFFT {
         lock.lock()
         if abs(sr - sampleRate) > 10.0 {
             rebuildBandTable(sampleRate: sr)
+            detector = DropDetector(sampleRate: sr)
         }
         lock.unlock()
     }
@@ -132,11 +134,10 @@ final class RealTimeFFT {
         // Approximate 36–95 Hz with the nearest available FFT bins.
         self.subBinStart = max(1, Int(round(36.0 / binHz)))
         self.subBinEnd   = max(self.subBinStart, min(halfSize - 1, Int(round(95.0 / binHz))))
-        // Include kick body and bass lines above the sub band for drop detection.
-        self.bassEnd = max(subBinEnd, Int(round(135 / binHz)))
-        // Midrange reference for the drop detector.
+        // Track the fundamental near 47 Hz within the existing bass band.
+        // On lower-rate inputs combine the bins spanning about 36–58 Hz.
+        deepEnd = min(subBinEnd, max(subBinStart, Int(58 / binHz)))
         self.midBinStart = max(self.subBinEnd + 2, Int(round(260.0 / binHz)))
-        self.midBinEnd   = max(self.midBinStart + 1, min(halfSize - 1, Int(round(4000.0 / binHz))))
     }
 
     func reset() {
@@ -152,13 +153,14 @@ final class RealTimeFFT {
         prevSubLin1 = 0
         prevSubLin2 = 0
         subFloor = 0
+        recentSubPeak = 0
         fluxAvg = 0.008
         pendingFlux = 0
         bassPresentSec = 0
         subBassFast = 0
         lastKickStrength = 0
         lastKickTime = 0
-        detector = DropDetector()
+        detector = DropDetector(sampleRate: sampleRate)
         latestDrop = nil
         audioClockSec = 0
         lastSampleTime = 0
@@ -352,16 +354,12 @@ final class RealTimeFFT {
                 // The old peak comparison ignored everything above 4 kHz and the
                 // low mids just above the kick band. A sharp attack leaks into both.
                 var subPower: Float = 0
-                var lowPower: Float = 0
-                var bodyPower: Float = 0
                 var totalPower: Float = 0
                 var adjacentPower: Float = 0
                 magsScratch.withUnsafeBufferPointer { mags in
                     let base = mags.baseAddress!
                     vDSP_sve(base + subBinStart, 1, &subPower, vDSP_Length(subBinEnd - subBinStart + 1))
-                    vDSP_sve(base + subBinStart, 1, &lowPower, vDSP_Length(bassEnd - subBinStart + 1))
                     vDSP_sve(base + subBinEnd + 1, 1, &adjacentPower, vDSP_Length(midBinStart - subBinEnd - 1))
-                    vDSP_sve(base + midBinStart, 1, &bodyPower, vDSP_Length(midBinEnd - midBinStart + 1))
                     // Bin zero packs DC and Nyquist for the real transform.
                     vDSP_sve(base + 1, 1, &totalPower, vDSP_Length(halfSize - 1))
                 }
@@ -369,8 +367,8 @@ final class RealTimeFFT {
                 // Both the ring envelope and the kick must be supported by bass
                 // over consecutive windows. Reject broadband clicks and low-mid bleed.
                 let subNow = sqrtf(subPower * normFactor)
-                let bassPresent = subNow > 0.0015 && subPower > totalPower * 0.14
-                    && subPower > adjacentPower * 0.85
+                let focused = subPower > totalPower * 0.20 && subPower > adjacentPower * 1.20
+                let bassPresent = subNow > 0.0015 && focused
                 bassPresentSec = bassPresent ? min(1, bassPresentSec + hopDt) : 0
                 let confirmed = bassPresentSec >= max(0.014, hopDt * 2)
 
@@ -398,20 +396,33 @@ final class RealTimeFFT {
                 let subRate: Float = subVisual > subBassFast ? 0.42 : 0.80
                 subBassFast = subBassFast * subRate + subVisual * (1.0 - subRate)
 
+                // Follow the loudest recent low notes separately from the valley floor.
+                // A weak offbeat or the tail of a kick should only light the ring.
+                recentSubPeak *= 1 - hopDt / 1.35
+                if confirmed { recentSubPeak = max(recentSubPeak, subNow) }
                 let dtSinceKick = now - lastKickTime
-                let fluxThresh = max(0.0012, fluxAvg * 1.55)
-                if confirmed && dtSinceKick >= 0.145
-                    && subNow > 0.0032
+                let fluxThresh = max(0.0012, fluxAvg * 1.9, recentSubPeak * 0.16)
+                if confirmed && dtSinceKick >= 0.24
+                    && subNow > max(0.0032, recentSubPeak * 0.68)
                     && onsetFlux > fluxThresh
-                    && subNow > subFloor * 1.18 {
+                    && subNow > subFloor * 1.65 {
                     kickSeq &+= 1
-                    let relPunch = onsetFlux / max(0.002, fluxThresh)
-                    lastKickStrength = min(1.25, max(0.48, 0.40 + relPunch * 0.28 + subNow * 2.2))
+                    let contrast = min(1, onsetFlux / max(0.002, recentSubPeak))
+                    lastKickStrength = min(1, 0.28 + contrast * 0.56 + subNow * 0.8)
                     lastKickTime = now
                 }
 
-                if let kind = detector.process(bass: sqrtf(lowPower * normFactor),
-                                                body: sqrtf(bodyPower * normFactor), dt: hopDt) {
+                var deepPower = magsScratch[subBinStart]
+                if subBinStart == 1 && subBinEnd == 2 {
+                    // With just two bass bins (e.g. 96 kHz), the Hann main lobe
+                    // spills the upper note into the first bin. Discount that leak.
+                    deepPower = max(0, deepPower - 0.5 * magsScratch[2])
+                } else if deepEnd > subBinStart {
+                    for bin in (subBinStart + 1)...deepEnd { deepPower += magsScratch[bin] }
+                }
+                if let kind = detector.process(deep: deepPower * normFactor,
+                                               bass: subPower * normFactor,
+                                               total: totalPower * normFactor, focused: focused) {
                     dropID &+= 1
                     latestDrop = DropEvent(id: dropID, kind: kind)
                     dropTime = now
@@ -432,6 +443,7 @@ final class RealTimeFFT {
             kickSeq: kickSeq,
             kickStrength: audioClockSec - lastKickTime < 0.15 ? lastKickStrength : 0,
             subBassLinear: subBassFast,
+            preparingDrop: detector.preparing,
             drop: audioClockSec - dropTime < 0.20 ? latestDrop : nil
         )
         lock.unlock()

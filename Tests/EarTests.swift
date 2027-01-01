@@ -14,6 +14,10 @@ func checkEars() -> Int {
             ("bass + hats", true, { 0.8 * sin($0 * 2 * .pi * 65) + 0.36 * sin($0 * 2 * .pi * 8100) }),
             ("kick under mids", true, { 0.48 * sin($0 * 2 * .pi * 72) * exp(-$0 * 12) + 0.29 * sin($0 * 2 * .pi * 920) }),
             ("pitch sweep", true, { sin(2 * .pi * (55 * $0 + 1.8 * (1 - exp(-$0 * 75)))) * exp(-$0 * 9) }),
+            ("kick with weak echo", true, { t in
+                let beat = t < 0.16 ? t : t - 0.16
+                return sin(beat * 2 * .pi * 56) * exp(-beat * 24) * (t < 0.16 ? 1 : 0.38)
+            }),
             ("deep kick", true, { sin($0 * 2 * .pi * 42) * exp(-$0 * 9) })
         ]
         for (name, positive, signal) in bursts {
@@ -23,10 +27,11 @@ func checkEars() -> Int {
             var buffer = [Float](repeating: 0, count: block)
             var peak: Float = 0
             var hits: UInt64 = 0
+            let duration = name == "kick with weak echo" ? 0.24 : 0.12
             for start in stride(from: 0, to: rate * 4, by: block) {
                 for j in 0..<block {
                     let t = Double((start + j) % (rate / 2)) / Double(rate) - 0.25
-                    buffer[j] = (0..<0.12).contains(t) ? Float(signal(t) * 0.75) : 0
+                    buffer[j] = (0..<duration).contains(t) ? Float(signal(t) * 0.75) : 0
                 }
                 fft.ingestMonoSamples(buffer, count: block)
                 let snap = fft.snapshot()
